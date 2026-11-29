@@ -23,7 +23,8 @@ from .llm import Gemini
 from .roles import PRICES, ROLES, model_for
 
 JOBS = {"collector": "Vibe-Trading: data, backtest, walk-forward", "analyst": "ai-hedge-fund: investor committee",
-        "strategist": "TradingAgents: deep research with sources", "judge": "ADK judge: final verdict + target position"}
+        "strategist": "TradingAgents: deep research with sources", "judge": "ADK judge: final verdict + target position",
+        "reader": "your GEX/VEX heatmaps (--gex) read into levels"}
 
 
 def load_env(path=".env"):
@@ -77,7 +78,7 @@ def main(argv=None):
     ap.add_argument("--dry-run", action="store_true", help="show every command, call nothing (no key needed)")
     ap.add_argument("--out", default="reports")
     cmds = {"audit", "doctor", "models", "score"}
-    takes_value = {"--out", "--only", "--capital", "--report"}
+    takes_value = {"--out", "--only", "--capital", "--report", "--gex", "--gex-note", "--gex-asof"}
     first = next((a for i, a in enumerate(argv) if not a.startswith("-") and (i == 0 or argv[i - 1] not in takes_value)), None)
     if first and first not in cmds:
         ap.add_argument("symbol")
@@ -87,6 +88,10 @@ def main(argv=None):
         ap.add_argument("--fast", action="store_true", help="cheapest: Vibe-Trading 4 steps + one Argon committee call")
         ap.add_argument("--paper", action="store_true", help="build the Alpaca PAPER order from the latest verdict")
         ap.add_argument("--send", action="store_true", help="with --paper: send it (paper-api.alpaca.markets only)")
+        ap.add_argument("--gex", action="append", default=[], metavar="FILE",
+                        help="your GEX/VEX heatmap screenshot (.png/.jpg/.webp) or notes file (.txt/.md/.csv); repeatable")
+        ap.add_argument("--gex-note", action="append", default=[], metavar="TEXT", help="typed GEX/VEX notes, e.g. 'call wall 600, flip 590'")
+        ap.add_argument("--gex-asof", metavar="TIME", help="when the heatmap was taken, e.g. '2026-11-30 21:45' (your local time); default: time on the map, else file time")
         args = ap.parse_args(argv)
         out = Path(args.out)
         out.mkdir(exist_ok=True)
@@ -95,7 +100,8 @@ def main(argv=None):
             return paper(args.symbol, out, send=args.send)
         from .desk import report_md, run
         llm = Gemini(dry_run=args.dry_run)
-        r = run(llm, args.symbol, out, args.capital, args.dry_run, args.only.split(",") if args.only else None, deep=args.deep, fast=args.fast)
+        r = run(llm, args.symbol, out, args.capital, args.dry_run, args.only.split(",") if args.only else None, deep=args.deep, fast=args.fast,
+                gex={"paths": args.gex, "notes": args.gex_note, "as_of": args.gex_asof} if (args.gex or args.gex_note) else None)
         stamp = datetime.now().strftime("%Y%m%d-%H%M")
         path = out / f"{r['symbol']}-{stamp}{'-dryrun' if args.dry_run else ''}.md"
         path.write_text(report_md(r, llm.usage.table()), encoding="utf-8")
@@ -108,6 +114,10 @@ def main(argv=None):
             if s["status"] in ("needs billing", "failed") and s.get("stderr"):
                 print("               " + s["stderr"].splitlines()[0][:200])
         print(f"Judge          {model_for('judge'):18s} {r['judge_engine']}")
+        gm = r.get("options_map")
+        if gm is not None:
+            print(f"GEX/VEX map    {gm.get('model', ''):18s} {'used' if gm.get('use') else 'NOT used'}"
+                  + ("".join(f"\n               ! {w}" for w in gm.get("warnings", []))))
         print(f"Verdict: {r['final']}")
         o = r["order"]
         if o:

@@ -26,6 +26,8 @@ ROLES = {
     "strategist": "gemini-4-neon",
     # Google: built on Argon, strongest for tasks that test the limits. Risk manager with a veto, final auditor
     "judge": "gemini-4-carbon",
+    # Reads your GEX/VEX heatmap screenshots into numbers (one vision call). Override with GD_MODEL_READER
+    "reader": "gemini-4-carbon",
 }
 
 

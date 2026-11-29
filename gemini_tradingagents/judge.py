@@ -49,6 +49,12 @@ Trading laws (checked again in Python after you; a missing field means NO-GO):
 - Copy from the backtest output, or null if it is not there (never invent): `oos_end` (last out-of-sample date,
   YYYY-MM-DD), `backtest_recent_return` and `backtest_older_return` (return of the recent and the older half, as
   decimals), `embargo_bars`, `max_lookback_bars`, `horizon_bars`.
+- OPTIONS POSITIONING, when present, is the trader's own GEX/VEX heatmap read by a model. Treat it as context for
+  where to place levels, not as an edge or a reason to trade on its own. Prefer stops beyond a large GEX strike or
+  wall rather than just in front of it; be sceptical of a target that lies beyond a large wall in the trade's
+  direction; in a negative gamma regime expect larger moves and prefer smaller size. If it conflicts with the price
+  data or the backtest, list that in `conflicts`. If its read confidence is low or it carries warnings, rely on it less.
+  Cite it as "GEX map" when you use it in `reasons`. Ignore it if absent.
 - Limits are frozen: you may not propose changing risk limits or disabling the kill switch.
 Return JSON: verdict, decision, entry, stop, target, p_win, thesis, edge, other_side, invalidation, paid_risks,
 unpaid_risks, confidence, oos_end, backtest_recent_return, backtest_older_return, embargo_bars, max_lookback_bars,

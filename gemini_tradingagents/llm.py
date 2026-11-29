@@ -1,4 +1,5 @@
 """Gemini API client: plain HTTPS (no SDK), disk cache, token and cost accounting, dry-run mode."""
+import base64
 import hashlib
 import json
 import os
@@ -59,9 +60,11 @@ class Gemini:
         if not dry_run and not self.api_key:
             raise SystemExit("No GEMINI_API_KEY found. Put it in .env (see .env.example) or run with --dry-run.")
 
-    def ask(self, role, model, system, prompt, json_mode=False, schema=None):
+    def ask(self, role, model, system, prompt, json_mode=False, schema=None, images=None):
+        """images: optional list of (mime_type, bytes), sent before the text as inline data (e.g. a GEX heatmap)."""
         json_mode = json_mode or schema is not None
-        key = hashlib.sha256(json.dumps([model, system, prompt, json_mode, schema]).encode()).hexdigest()[:24]
+        img_ids = [hashlib.sha256(b).hexdigest() for _, b in (images or [])]
+        key = hashlib.sha256(json.dumps([model, system, prompt, json_mode, schema] + ([img_ids] if img_ids else [])).encode()).hexdigest()[:24]
         cpath = CACHE_DIR / f"{key}.json"
         if self.use_cache and cpath.exists() and not self.dry_run:
             hit = json.loads(cpath.read_text(encoding="utf-8"))
@@ -75,7 +78,8 @@ class Gemini:
             return text
         body = {
             "systemInstruction": {"parts": [{"text": system}]},
-            "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+            "contents": [{"role": "user", "parts": [{"inlineData": {"mimeType": m, "data": base64.b64encode(b).decode()}}
+                                                    for m, b in (images or [])] + [{"text": prompt}]}],
             # Gemini 4 ignores temperature/top_p/top_k, so none are sent.
             "generationConfig": {},
         }

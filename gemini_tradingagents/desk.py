@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 
 from pathlib import Path
 
-from . import brain, data, laws, rules, stages
+from . import brain, data, laws, options_map, rules, stages
 from .judge import SCHEMA as JUDGE_SCHEMA, judge
 from .roles import model_for
 
@@ -49,11 +49,14 @@ def sizing(plan, m, capital):
             "stop_in_atr": per_unit / m["atr14"] if m.get("atr14") else None, "entry_vs_last_pct": (e / m["last_close"] - 1) * 100}
 
 
-def data_pack(sym, mtxt, vibe, out_dir, stamp, plan_txt=""):
+def data_pack(sym, mtxt, vibe, out_dir, stamp, plan_txt="", gex_txt=""):
     """One pack for every later stage: Python metrics (Yahoo, as-of date inside) + Vibe-Trading's output. Saved as JSON and Markdown."""
     pack = {"symbol": sym, "neon_plan": plan_txt, "python_metrics": {"source": "Yahoo Finance chart endpoint, computed by gemini-tradingagents", "text": mtxt},
-            "vibe_trading": {"model": vibe.get("model"), "status": vibe["status"], "output": vibe["output"]}}
+            "vibe_trading": {"model": vibe.get("model"), "status": vibe["status"], "output": vibe["output"]},
+            "options_positioning": gex_txt or None}
     md = f"# Data pack {sym}\n\n## Neon plan\n{plan_txt}\n\n## Python metrics (Yahoo Finance)\n```\n{mtxt}\n```\n\n## Vibe-Trading ({vibe.get('model')}, {vibe['status']})\n{vibe['output'] or '(no output)'}\n"
+    if gex_txt:
+        md += f"\n## Options positioning (your GEX/VEX input)\n```\n{gex_txt}\n```\n"
     out = Path(out_dir)
     (out / f"{sym}-{stamp}-datapack.json").write_text(json.dumps(pack, indent=1), encoding="utf-8")
     (out / f"{sym}-{stamp}-datapack.md").write_text(md, encoding="utf-8")
@@ -84,16 +87,23 @@ def argon_debate(llm, sym, plan_txt, pack, dry_run=False):
         return {"stage": "Investment committee (one Argon call)", "status": "failed", "model": model, "command": "", "output": "", "stderr": str(e)[:600]}
 
 
-def run(llm, sym, out_dir, capital=10_000, dry_run=False, only=None, deep=False, fast=False):
+def run(llm, sym, out_dir, capital=10_000, dry_run=False, only=None, deep=False, fast=False, gex=None):
     sym = sym.upper()
     stamp = datetime.now().strftime("%Y%m%d-%H%M")
     m = data.metrics(data.daily_bars(sym))
     mtxt = data.fmt_metrics(m)
+    # 0. Your GEX/VEX heatmap, read once into levels and checked in Python. Only a fresh, matching map is used.
+    gmap, gstage = (None, None)
+    if gex:
+        gmap, gstage = options_map.read(llm, sym, m.get("last_close"), gex.get("paths", ()), gex.get("notes", ()),
+                                        gex.get("as_of"), dry_run)
+    gtxt = options_map.as_text(gmap)
+    ctx = mtxt + ("\n\n" + gtxt if gtxt else "")   # what Neon and Carbon read: Python metrics + your map
     todo = only or ["brain", "vibe", "committee"] + (["aihf"] if stages.has_aihf_data() else [])
     st = []
     # 1. Neon is the brain and runs first: thesis + test plan
     if "brain" in todo:
-        plan, brain_stage = brain.think(llm, sym, mtxt, dry_run)
+        plan, brain_stage = brain.think(llm, sym, ctx, dry_run)
         st.append(brain_stage)
     else:
         plan = dict(brain.DEFAULT_PLAN)
@@ -108,7 +118,7 @@ def run(llm, sym, out_dir, capital=10_000, dry_run=False, only=None, deep=False,
         com = f_com.result() if f_com else None
     if "vibe" in todo:
         st.append(vibe)
-    pack_md = data_pack(sym, mtxt, vibe, out_dir, stamp, ptxt)
+    pack_md = data_pack(sym, mtxt, vibe, out_dir, stamp, ptxt, gtxt)
     if com:
         st.append(com)
     if fast and "committee" in todo:
@@ -117,7 +127,7 @@ def run(llm, sym, out_dir, capital=10_000, dry_run=False, only=None, deep=False,
         st.append(stages.ai_hedge_fund(sym, out_dir, dry_run))
     mand = rules.mandate()
     try:
-        verdict, engine = judge(llm, sym, mtxt, st, mand, dry_run)
+        verdict, engine = judge(llm, sym, ctx, st, mand, dry_run)
     except Exception as e:
         verdict, engine = {"verdict": "NO-GO", "decision": "no trade", "reasons": [f"judge failed: {str(e)[:300]}"]}, "failed"
     # limits are frozen: keep only the fields the judge is allowed to return (no limit or kill-switch fields)
@@ -151,7 +161,8 @@ def run(llm, sym, out_dir, capital=10_000, dry_run=False, only=None, deep=False,
     return {"plan_txt": ptxt, "symbol": sym, "generated": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"), "metrics_txt": mtxt,
             "stages": st, "judge": verdict, "judge_engine": engine, "calc": calc,
             "rules": {"verdict": rv, "reasons": rreasons, "size_factor": factor},
-            "laws": {"verdict": lv, "results": lres, "size_factor": lfactor, "numbers": lnums}, "final": final, "order": order}
+            "laws": {"verdict": lv, "results": lres, "size_factor": lfactor, "numbers": lnums}, "final": final, "order": order,
+            "options_map": gmap, "options_stage": gstage}
 
 
 def laws_table(r):
@@ -199,6 +210,9 @@ Computed in Python:
 {json.dumps(r['order'], indent=1) if r['order'] else 'none: verdict is ' + r['final']}
 ```
 
+## Your GEX/VEX input
+{options_section(r)}
+
 ## Neon's thesis and test plan
 {r['plan_txt']}
 
@@ -218,6 +232,18 @@ Direct Gemini calls by gemini-tradingagents:
 
 List prices per 1M tokens: Hydrogen $1.50/$7.50, Argon and Carbon $2/$10 (until Nov 30 2026), Neon $3/$15. Cached input is billed lower by Google, so real cost is at or below these numbers. On the free tier (Hydrogen) the actual cost is $0.
 """
+
+
+def options_section(r):
+    s, g = r.get("options_stage"), r.get("options_map")
+    if not s:
+        return "- none (add --gex heatmap.png or --gex-note \"...\")"
+    head = f"Status: **{s['status']}** · read by {s.get('model', '')} · {s.get('command', '')}"
+    if g:
+        head += f" · as of {g.get('as_of')} ({g.get('as_of_source')}, {g.get('age_hours')} h old)"
+    body = s.get("output") or s.get("stderr") or "(no output)"
+    return head + "\n\n```\n" + body[:4000] + "\n```" + ("" if not g or g.get("use") else
+        "\n\nThis map was NOT passed to Neon or the judge.")
 
 
 def tool_cost_table(stages_):

@@ -342,15 +342,20 @@ def journal(path, r):
     """Audit log: one line per run with the verdicts, the laws that bit and the judge's probability."""
     p = Path(path)
     new = not p.exists()
+    # gex_map column: "used", "not used" or "" (no map). Older journals without the column keep their old layout.
+    has_gex_col = new or "gex_map" in p.read_text(encoding="utf-8").split("\n", 1)[0]
+    gm = r.get("options_map")
+    gex = "" if r.get("options_stage") is None else ("used" if gm and gm.get("use") else "not used")
     lw = r.get("laws") or {}
     j = r.get("judge") or {}
     with p.open("a", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
         if new:
             w.writerow(["time_utc", "symbol", "final", "judge", "rules", "laws", "decision", "entry", "stop", "target_1", "target_2",
-                        "p_win", "ev_r", "qty", "laws_not_passed"])
+                        "p_win", "ev_r", "qty", "laws_not_passed", "gex_map"])
         n = lw.get("numbers", {})
         w.writerow([r.get("generated"), r.get("symbol"), r.get("final"), j.get("verdict"), (r.get("rules") or {}).get("verdict"),
                     lw.get("verdict"), j.get("decision"), j.get("entry"), j.get("stop"), j.get("target_1"), j.get("target_2"),
                     j.get("p_win"), f"{n['ev_r']:.3f}" if "ev_r" in n else "", (r.get("order") or {}).get("qty", 0),
-                    "; ".join(f"{x['law']}={x['status']}" for x in lw.get("results", []) if x["status"] != "pass")])
+                    "; ".join(f"{x['law']}={x['status']}" for x in lw.get("results", []) if x["status"] != "pass")]
+                   + ([gex] if has_gex_col else []))

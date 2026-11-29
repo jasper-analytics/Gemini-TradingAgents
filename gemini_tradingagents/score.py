@@ -33,7 +33,8 @@ def calls(journal_path):
             d = date.fromisoformat((r.get("time_utc") or "")[:10])
         except ValueError:
             continue
-        out.append({"date": d, "symbol": r["symbol"], "side": r["decision"], "entry": e, "stop": s, "t1": t1, "p": pw})
+        out.append({"date": d, "symbol": r["symbol"], "side": r["decision"], "entry": e, "stop": s, "t1": t1, "p": pw,
+                    "gex": r.get("gex_map") == "used"})
     return out
 
 
@@ -106,4 +107,18 @@ def report(journal_path, bars_fn):
                    f"Brier score: {h['brier']:.3f} (0 = perfect, 0.25 = coin flip)")
         out.append(f"Loss streak: {h['loss_streak']}")
         out.append(table(cs))
+        out.append(gex_split(cs))
     return "\n".join(out)
+
+
+def gex_split(cs):
+    """Does your GEX/VEX map help? Same stats for calls made with and without it."""
+    lines = ["with your GEX/VEX map? | resolved | hit rate | mean p | Brier"]
+    for label, used in (("yes", True), ("no", False)):
+        h = history([c for c in cs if c.get("gex", False) == used])
+        if h["resolved"]:
+            lines.append(f"{label:22s} | {h['resolved']:8d} | {h['hit_rate']:8.2f} | {h['mean_p']:6.2f} | {h['brier']:.3f}")
+        else:
+            lines.append(f"{label:22s} | {0:8d} |      -   |    -   |   -")
+    lines.append("Needs 20+ resolved calls on each side before the difference means anything.")
+    return "\n".join(lines)
