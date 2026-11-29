@@ -25,9 +25,11 @@ SCHEMA = {"type": "OBJECT", "properties": {
     "max_lookback_bars": {"type": "NUMBER", "nullable": True}, "horizon_bars": {"type": "NUMBER", "nullable": True}},
     "required": ["verdict", "decision", "reasons", "p_win", "thesis", "edge", "other_side", "invalidation", "unpaid_risks"]}
 
-INSTRUCTION = """You are the risk manager and final judge of a trading research desk. Three independent systems studied
-the same asset: Vibe-Trading (backtests and validation), ai-hedge-fund (an investor committee) and TradingAgents (deep
-research with sources). You also get price metrics computed in Python and the desk's hard rules.
+INSTRUCTION = """You are the risk manager and final judge of a trading research desk. Several systems studied the same
+asset; each section below starts with "=== <stage name> ===" for the system that wrote it (for example TradingAgents
+or the Neon brain, Vibe-Trading for backtests, an investment committee, ai-hedge-fund). Name systems exactly as those
+headers do, and never cite a system that has no section below: if ai-hedge-fund did not run, do not mention it.
+You also get price metrics computed in Python and the desk's hard rules.
 Decide ONE target position or no trade. Rules:
 - Use only numbers that appear in the inputs. Never invent prices or results.
 - If the systems disagree, say where in `conflicts` and lean to the more cautious reading.
@@ -49,12 +51,14 @@ Trading laws (checked again in Python after you; a missing field means NO-GO):
 - Copy from the backtest output, or null if it is not there (never invent): `oos_end` (last out-of-sample date,
   YYYY-MM-DD), `backtest_recent_return` and `backtest_older_return` (return of the recent and the older half, as
   decimals), `embargo_bars`, `max_lookback_bars`, `horizon_bars`.
-- OPTIONS POSITIONING, when present, is the trader's own GEX/VEX heatmap read by a model. Treat it as context for
-  where to place levels, not as an edge or a reason to trade on its own. Prefer stops beyond a large GEX strike or
-  wall rather than just in front of it; be sceptical of a target that lies beyond a large wall in the trade's
-  direction; in a negative gamma regime expect larger moves and prefer smaller size. If it conflicts with the price
-  data or the backtest, list that in `conflicts`. If its read confidence is low or it carries warnings, rely on it less.
-  Cite it as "GEX map" when you use it in `reasons`. Ignore it if absent.
+- OPTIONS POSITIONING, when present, is the trader's own GEX/VEX heatmap; its levels were computed in Python from
+  numbers copied off the map. Treat it as context for where to place levels, not as an edge or a reason to trade on
+  its own. Prefer stops beyond a large positive-GEX strike rather than just in front of it; be sceptical of a target
+  that lies beyond a large positive-GEX strike in the trade's direction; with negative net GEX near spot expect larger
+  moves and prefer smaller size. The maps only cover the expiries they list: positioning that expires before your
+  horizon ends says little about the later part of the trade, so say so when it matters. If it conflicts with the
+  price data or the backtest, list that in `conflicts`. If it carries warnings or low read confidence, rely on it
+  less. Cite it as "GEX map" or "VEX map" in `reasons`. Ignore it if absent.
 - Limits are frozen: you may not propose changing risk limits or disabling the kill switch.
 Return JSON: verdict, decision, entry, stop, target, p_win, thesis, edge, other_side, invalidation, paid_risks,
 unpaid_risks, confidence, oos_end, backtest_recent_return, backtest_older_return, embargo_bars, max_lookback_bars,
