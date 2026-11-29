@@ -27,7 +27,7 @@ def test_fresh_map_is_used_and_far_levels_dropped():
 
 
 def test_stale_map_not_used():
-    r = options_map.check({**READ, "as_of_on_map": "2026-11-28 21:00"}, "TEST", 120.0, now=NOW)
+    r = options_map.check({**READ, "as_of_on_map": "2026-11-24 21:00"}, "TEST", 120.0, now=NOW)
     assert not r["use"] and any("h old" in w for w in r["warnings"])
     assert options_map.as_text(r) == ""                                        # nothing reaches the prompts
 
@@ -98,7 +98,7 @@ def test_map_reaches_brain_and_judge(monkeypatch, tmp_path):
 def test_stale_screenshot_never_reaches_judge(monkeypatch, tmp_path):
     _patch(monkeypatch, {})
     llm = MapLLM({**READ, "as_of_on_map": None}, {"verdict": "NO-GO", "decision": "no trade", "reasons": ["r"]})
-    r = desk.run(llm, "TEST", _tmp(), gex={"paths": [_png(tmp_path, age_hours=72)], "notes": [], "as_of": None})
+    r = desk.run(llm, "TEST", _tmp(), gex={"paths": [_png(tmp_path, age_hours=120)], "notes": [], "as_of": None})
     assert not r["options_map"]["use"] and r["options_stage"]["status"].startswith("not used")
     assert all("OPTIONS POSITIONING" not in c[1] for c in llm.calls if c[0] != "GEX/VEX reader")
     assert "NOT passed" in desk.report_md(r, llm.usage.table())
@@ -136,3 +136,60 @@ def test_score_splits_with_and_without_map():
           {"p": 0.5, "outcome": "loss", "resolved_on": None, "gex": False}]
     t = score.gex_split(cs)
     assert "yes" in t and "no" in t and "1.00" in t and "0.00" in t
+
+
+# Real Skylit AAPL maps, Nov 27 2026 12:59:59 PM ET (spot 358.54), strikes 345-375 copied by hand.
+EXP = ["2026-11-30", "2026-12-02", "2026-12-04", "2026-12-07", "2026-12-09"]
+GEX_ROWS = {375: [17.1, -26.5, -1550.3, -1.9, 0.5], 372.5: [-15.5, 27.0, -358.8, -16.2, 0.0],
+            370: [145.7, 104.0, 5437.8, 32.4, 19.8], 367.5: [-175.5, -254.5, -3955.0, 7299.7, 1.0],
+            365: [-1514.0, -406.7, 9923.6, -25.2, 2.0], 362.5: [-1099.9, -188.1, 15.7, 2.3, 12.3],
+            360: [-2128.0, 459.1, 4069.4, -455.2, 91.5], 357.5: [-1313.4, -121.9, 729.0, 31.5, 23.7],
+            355: [1191.0, -1477.9, -239.1, -174.8, -2.0], 352.5: [1615.7, 484.0, 71.5, -85.1, 31.8],
+            350: [-524.9, 4660.4, 6560.1, 17.2, 24.9], 347.5: [629.4, -11.7, 216.8, 8.0, -6.2],
+            345: [-348.6, 5670.4, 781.6, -13.1, -3.2]}
+VEX_ROWS = {370: [10104.6, 6720.4, 332345.1, 2136.5, 1163.6], 367.5: [-10046.0, -13063.6, -186168.7, 353261.2, 41.8],
+            365: [-64542.3, -14526.2, 318651.8, -963.5, 69.4], 360: [-32291.9, 3936.1, 30228.7, -3741.8, 395.8],
+            350: [29873.7, -161578.9, -228417.2, -599.0, -867.4], 345: [18868.7, -280289.8, -46832.4, 838.0, 155.6]}
+
+
+def _cells(kind, rows):
+    return [{"kind": kind, "expiry": e, "strike": k, "value_k": v} for k, vs in rows.items() for e, v in zip(EXP, vs) if v]
+
+
+SKYLIT = {"maps": [{"kind": "GEX", "ticker": "AAPL", "as_of": "Nov 27, 12:59:59 PM ET", "spot": 358.54, "expiries": EXP,
+                    "starred": {"expiry": "2026-12-04", "strike": 365, "value_k": 9923.6}},
+                   {"kind": "VEX", "ticker": "AAPL", "as_of": "2026-11-27T12:59:59-05:00", "spot": 358.54, "expiries": EXP,
+                    "starred": {"expiry": "2026-12-07", "strike": 367.5, "value_k": 353261.2}}],
+          "cells": _cells("GEX", GEX_ROWS) + _cells("VEX", VEX_ROWS), "gamma_regime": "unclear", "read_confidence": "high"}
+MON_SGT_0117 = datetime(2026, 11, 29, 17, 17, tzinfo=timezone.utc)
+
+
+def test_skylit_levels_computed_in_python():
+    r = options_map.check(SKYLIT, "AAPL", 358.54, now=MON_SGT_0117, last_bar_date="2026-11-27")
+    assert r["use"] and r["session"] == "2026-11-27" and r["as_of_source"] == "printed on the map"
+    g = r["computed"]["GEX"]
+    assert g["pos_above"][0] == 365 and abs(g["pos_above"][1] - 7979.7) < 0.05      # 365 net across 5 expiries
+    assert g["pos_below"][0] == 350 and abs(g["pos_below"][1] - 10737.7) < 0.05
+    assert g["neg_above"][0] == 375 and g["neg_below"][0] == 355
+    assert abs(g["near_spot_k"] - (-574.8)) < 0.05 and r["gamma_regime"] == "negative"   # 355-362.5 net negative
+    assert g["king"] == {"expiry": "2026-12-04", "strike": 365.0, "value_k": 9923.6}
+    assert r["computed"]["VEX"]["king"]["strike"] == 367.5
+    assert not any("starred" in w for w in r["warnings"])                             # star matches the copy
+    t = options_map.as_text({**r, "model": "m"})
+    assert "above spot 365 (+7.98M)" in t and "below spot 350 (+10.74M)" in t and "after 2026-12-09" in t
+
+
+def test_skylit_friday_map_stale_once_monday_trades():
+    r = options_map.check(SKYLIT, "AAPL", 358.54, now=MON_SGT_0117 + timedelta(hours=20), last_bar_date="2026-11-30")
+    assert not r["use"] and any("2026-11-27 session" in w for w in r["warnings"])
+
+
+def test_skylit_incomplete_copy_is_flagged():
+    cut = {**SKYLIT, "cells": [c for c in SKYLIT["cells"] if not (c["kind"] == "GEX" and c["strike"] == 365 and c["expiry"] == "2026-12-04")]}
+    r = options_map.check(cut, "AAPL", 358.54, now=MON_SGT_0117, last_bar_date="2026-11-27")
+    assert r["read_confidence"] == "low" and any("starred cell" in w for w in r["warnings"])
+
+
+def test_et_timestamp_without_year():
+    t = options_map._parse_time("Nov 27, 12:59:59 PM ET", now=MON_SGT_0117)
+    assert t.astimezone(timezone.utc) == datetime(2026, 11, 27, 17, 59, 59, tzinfo=timezone.utc)

@@ -1,24 +1,32 @@
 """Your own options-positioning input: GEX / VEX heatmaps (screenshots) and/or typed notes.
 
-  gemini-tradingagents SPY --gex gex.png --gex vex.png --gex-note "0DTE heavy, call wall 600"
+  gemini-tradingagents AAPL --gex aapl-gex.png --gex aapl-vex.png --gex-note "watching 365 into Friday"
 
-One vision call (GD_MODEL_READER, default Carbon) reads every image and note into fixed fields: gamma regime,
-zero-gamma flip, call wall, put wall, biggest +/- GEX strikes, vanna (VEX) bias. Python then checks the read and
-decides whether the desk may use it:
+Built for grid heatmaps such as Skylit's: one row per strike, one column per expiry, the dollar value printed in each
+cell, the largest cell marked with a star, and a timestamp like "Nov 27, 12:59:59 PM ET". Other styles still work:
+the model then reads the levels by eye and the report says so.
 
-- Stale map (older than GD_GEX_MAX_AGE_HOURS, default 24): NOT used. Dealer positioning changes every day.
-- Spot on the map more than GD_GEX_MAX_SPOT_GAP_PCT (default 5%) from the last close: NOT used (wrong ticker or day).
-- Levels more than 30% from the last close: dropped as likely misreads.
-- Ticker on the map differs from the one you run (e.g. an SPX map for SPY): kept, with a warning.
+1. One vision call (GD_MODEL_READER, default Carbon) COPIES the printed numbers for strikes within
+   GD_GEX_WINDOW_PCT (default 10%) of the last close. It does not interpret them.
+2. Python computes the levels from those numbers: net GEX/VEX per strike across expiries, the biggest positive and
+   negative strikes above and below spot, the net value around spot, and the biggest cell per expiry.
+3. Python checks the read:
+   - the starred cell must be the largest cell it copied, or the copy is flagged as incomplete;
+   - the map must come from the latest trading session in the price data (a Friday map is still fresh on Monday
+     before the open; once Monday's bar exists it is stale), and be under GD_GEX_MAX_AGE_HOURS (default 96) old;
+   - spot on the map must be within GD_GEX_MAX_SPOT_GAP_PCT (default 5%) of the last close;
+   - a map for another ticker (SPX for SPY) gets a warning.
+   A map that fails a check is NOT passed to Neon or the judge.
 
-When it is used, the read goes to Neon's brief, the data pack (so the --fast committee sees it) and the Carbon judge.
-It is context for where to put entry, stop and targets, never a reason on its own: the Python rules and laws are
-unchanged and still have the last word. The default 4-agent Vibe-Trading committee does not see it (that preset only
-takes a ticker).
+A used map goes to Neon's brief, the data pack (so the --fast committee sees it) and the Carbon judge, as context for
+where to put entry, stop and targets. It is never a reason to trade on its own: the Python rules and laws are unchanged.
+The default 4-agent Vibe-Trading committee does not see it (that preset only takes a ticker).
 """
 import json
 import os
-from datetime import datetime, timezone
+import re
+from collections import defaultdict
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 from .llm import parse_json
@@ -28,13 +36,28 @@ IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
 TEXT_TYPES = {".txt", ".md", ".csv", ".json"}
 MAX_IMAGE_BYTES = 15 * 1024 * 1024
 MAX_LEVEL_DISTANCE = 0.30
+KINDS = ("GEX", "VEX")
+
+try:
+    from zoneinfo import ZoneInfo
+    ET = ZoneInfo("America/New_York")
+except Exception:  # no tz database: US Eastern standard time is close enough for a freshness check
+    ET = timezone(timedelta(hours=-5))
 
 LEVEL = {"type": "OBJECT", "properties": {"price": {"type": "NUMBER"}, "note": {"type": "STRING"}}, "required": ["price"]}
+CELL = {"type": "OBJECT", "properties": {"kind": {"type": "STRING", "enum": list(KINDS)}, "expiry": {"type": "STRING"},
+                                         "strike": {"type": "NUMBER"}, "value_k": {"type": "NUMBER"}},
+        "required": ["kind", "expiry", "strike", "value_k"]}
+MAP = {"type": "OBJECT", "properties": {
+    "kind": {"type": "STRING", "enum": list(KINDS) + ["OTHER"]}, "ticker": {"type": "STRING", "nullable": True},
+    "as_of": {"type": "STRING", "nullable": True}, "spot": {"type": "NUMBER", "nullable": True},
+    "expiries": {"type": "ARRAY", "items": {"type": "STRING"}},
+    "starred": {"type": "OBJECT", "nullable": True, "properties": {"expiry": {"type": "STRING"}, "strike": {"type": "NUMBER"},
+                                                                    "value_k": {"type": "NUMBER"}}}},
+    "required": ["kind"]}
 SCHEMA = {"type": "OBJECT", "properties": {
-    "ticker_on_map": {"type": "STRING", "nullable": True},
-    "as_of_on_map": {"type": "STRING", "nullable": True},
-    "spot_on_map": {"type": "NUMBER", "nullable": True},
-    "expiries": {"type": "STRING", "nullable": True},
+    "maps": {"type": "ARRAY", "items": MAP},
+    "cells": {"type": "ARRAY", "items": CELL},
     "gamma_regime": {"type": "STRING", "enum": ["positive", "negative", "mixed", "unclear"]},
     "zero_gamma": {"type": "NUMBER", "nullable": True},
     "call_wall": {"type": "NUMBER", "nullable": True},
@@ -42,22 +65,32 @@ SCHEMA = {"type": "OBJECT", "properties": {
     "largest_positive_gex": {"type": "ARRAY", "items": LEVEL},
     "largest_negative_gex": {"type": "ARRAY", "items": LEVEL},
     "vex_bias": {"type": "STRING", "nullable": True},
-    "vex_levels": {"type": "ARRAY", "items": LEVEL},
     "user_notes": {"type": "STRING", "nullable": True},
     "read_confidence": {"type": "STRING", "enum": ["low", "medium", "high"]},
     "unreadable": {"type": "ARRAY", "items": {"type": "STRING"}}},
-    "required": ["gamma_regime", "read_confidence"]}
+    "required": ["maps", "gamma_regime", "read_confidence"]}
 
-READ = """You read options dealer-positioning heatmaps (GEX = gamma exposure, VEX = vanna exposure) and the trader's
-own notes for {sym}. Last close from Yahoo Finance: {last}.
-Copy only what is visible in the images or written in the notes. Never estimate a number you cannot read: use null
-and list it in `unreadable`. Read the colour legend first; vendors differ in which colour means positive.
-Fields: ticker_on_map, as_of_on_map (date/time printed on the map, ISO if possible), spot_on_map, expiries
-(e.g. "0DTE", "all expiries", "weekly"), gamma_regime at the current spot (positive / negative / mixed / unclear),
-zero_gamma (the flip strike), call_wall, put_wall, largest_positive_gex and largest_negative_gex (up to 3 strikes
-each), vex_bias (one sentence: what dealers' vanna hedging does if implied volatility falls / rises), vex_levels,
-user_notes (the trader's notes, summarised, keeping every number), read_confidence.
-The trader's notes win over your read of an image when they disagree; say so in `unreadable`.
+READ = """You transcribe options dealer-positioning heatmaps (GEX = gamma exposure, VEX = vanna exposure) for {sym}.
+Last close from Yahoo Finance: {last}. Today is {today}.
+
+For EACH image, fill one entry in `maps`:
+- kind: GEX or VEX from the label in the header (OTHER if neither); ticker and spot as printed in the header.
+- as_of: the timestamp printed on the map as ISO 8601 WITH the UTC offset. "ET" is US Eastern: -05:00 from early
+  November to mid March, -04:00 otherwise. If the year is missing, take it from the expiry column dates.
+- expiries: every expiry column, as YYYY-MM-DD, left to right.
+- starred: the cell marked with a star (*, ★): its expiry, strike and value.
+
+GRID MAPS (a row per strike, a column per expiry, a dollar value printed in each cell): copy into `cells` every
+NON-ZERO cell whose strike is between {lo} and {hi}, for every expiry column, from every map. One entry per cell:
+kind, expiry (YYYY-MM-DD), strike, value_k = the printed number in thousands with its sign ("-$1,514.0K" -> -1514.0;
+"$9.9M" -> 9900). Copy digits exactly as printed. Do not skip rows, round, or interpret. Skip cells printed as $0.0K.
+
+MAPS WITHOUT PRINTED NUMBERS: leave `cells` empty and read by eye: gamma_regime at spot, zero_gamma, call_wall,
+put_wall, largest_positive_gex / largest_negative_gex (up to 3 strikes each), vex_bias. Use null when you cannot read.
+For grid maps you may leave those fields null and gamma_regime "unclear": Python computes them from `cells`.
+
+Also: user_notes (the trader's notes below, summarised, keeping every number), read_confidence, and `unreadable`
+(anything you could not read, or where the notes disagree with an image; the notes win).
 
 TRADER'S NOTES
 {notes}"""
@@ -85,87 +118,187 @@ def load(paths=(), notes=()):
     return images, "\n\n".join(texts), files, mtimes
 
 
-def _parse_time(s):
+def _parse_time(s, now=None):
+    """ISO with offset; '... ET' as US Eastern; no zone = this computer's local time; no year = the latest past year."""
     if not s:
         return None
     s = str(s).strip().replace("Z", "+00:00")
-    for fmt in (None, "%Y-%m-%d %H:%M", "%Y-%m-%d", "%b %d, %Y", "%d %b %Y", "%m/%d/%Y"):
+    tz = None
+    if re.search(r"\s(ET|EST|EDT)$", s):
+        s, tz = re.sub(r"\s(ET|EST|EDT)$", "", s), ET
+    for fmt in (None, "%Y-%m-%d %H:%M", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d", "%b %d, %Y", "%d %b %Y", "%m/%d/%Y",
+                "%b %d, %Y, %I:%M:%S %p", "%b %d, %I:%M:%S %p", "%b %d, %I:%M %p", "%b %d %I:%M:%S %p"):
+        ref = now or datetime.now(timezone.utc)
         try:
-            t = datetime.fromisoformat(s) if fmt is None else datetime.strptime(s, fmt)
+            if fmt is None:
+                t = datetime.fromisoformat(s)
+            elif "%Y" in fmt:
+                t = datetime.strptime(s, fmt)
+            else:   # Skylit prints "Nov 27, 12:59:59 PM ET" without a year: take the latest year that is not in the future
+                t = datetime.strptime(f"{ref.year} {s}", "%Y " + fmt)
+                if t.replace(tzinfo=tz or timezone.utc) > ref + timedelta(days=2):
+                    t = datetime.strptime(f"{ref.year - 1} {s}", "%Y " + fmt)
         except ValueError:
             continue
-        return t if t.tzinfo else t.astimezone()   # no zone given: your computer's local time
+        if t.tzinfo:
+            return t
+        return t.replace(tzinfo=tz) if tz else t.astimezone()
     return None
 
 
-def check(read, sym, last_close, as_of_flag=None, mtimes=(), now=None):
-    """Python sanity checks on the model's read. Returns the cleaned read with `use`, `as_of`, `as_of_source`, `warnings`."""
+def _num(x):
+    try:
+        return float(x)
+    except (TypeError, ValueError):
+        return None
+
+
+def derive(cells, spot):
+    """Levels computed in Python from the copied grid. Returns {kind: {...}} for GEX and VEX."""
+    out = {}
+    for kind in KINDS:
+        cs = [c for c in cells if c.get("kind") == kind and _num(c.get("strike")) is not None and _num(c.get("value_k")) is not None]
+        if not cs:
+            continue
+        tot, by_exp = defaultdict(float), defaultdict(list)
+        for c in cs:
+            tot[float(c["strike"])] += float(c["value_k"])
+            by_exp[str(c.get("expiry"))].append(c)
+        above = [(k, v) for k, v in tot.items() if k > spot]
+        below = [(k, v) for k, v in tot.items() if k < spot]
+        pick = lambda xs, f: max(xs, key=lambda kv: f(kv[1]), default=None)
+        band = [v for k, v in tot.items() if abs(k / spot - 1) <= 0.015]
+        king = max(cs, key=lambda c: abs(float(c["value_k"])))
+        out[kind] = {
+            "cells": len(cs), "expiries": sorted(by_exp),
+            "near_spot_k": sum(band),
+            "pos_above": pick([kv for kv in above if kv[1] > 0], lambda v: v),
+            "pos_below": pick([kv for kv in below if kv[1] > 0], lambda v: v),
+            "neg_above": pick([kv for kv in above if kv[1] < 0], lambda v: -v),
+            "neg_below": pick([kv for kv in below if kv[1] < 0], lambda v: -v),
+            "top": sorted(tot.items(), key=lambda kv: -abs(kv[1]))[:5],
+            "king": {"expiry": str(king.get("expiry")), "strike": float(king["strike"]), "value_k": float(king["value_k"])},
+            "per_expiry": {e: max(v, key=lambda c: abs(float(c["value_k"]))) for e, v in sorted(by_exp.items())[:3]},
+        }
+    return out
+
+
+def check(read, sym, last_close, as_of_flag=None, mtimes=(), now=None, last_bar_date=None):
+    """Python checks on the model's read. Returns the cleaned read with `use`, `as_of`, `computed`, `warnings`."""
     now = now or datetime.now(timezone.utc)
     r = dict(read)
     warn = []
-    # 1. As-of time: your --gex-asof flag, else the time printed on the map, else the files' modification time
-    t, src = _parse_time(as_of_flag), "--gex-asof"
-    if not t:
-        t, src = _parse_time(r.get("as_of_on_map")), "printed on the map"
+    maps = [m for m in (r.get("maps") or []) if isinstance(m, dict)]
+    # 1. As-of time: your --gex-asof, else the oldest time printed on the maps, else the files' modification time
+    printed = [t for t in (_parse_time(m.get("as_of"), now) for m in maps) if t]
+    printed += [t for t in [_parse_time(r.get("as_of_on_map"), now)] if t]
+    t, src = _parse_time(as_of_flag, now), "--gex-asof"
+    if not t and printed:
+        t, src = min(printed), "printed on the map"
     if not t and mtimes:
         t, src = min(mtimes), "file modification time (pass --gex-asof if that is wrong)"
     if not t and not mtimes:
         t, src = now, "notes only, assumed current"
-    max_age = float(os.environ.get("GD_GEX_MAX_AGE_HOURS", "24"))
-    age_h = (now - t).total_seconds() / 3600 if t else None
     use = True
-    if age_h is None:
-        use = False
-        warn.append("no as-of time: map not used (pass --gex-asof)")
-    elif age_h > max_age:
+    max_age = float(os.environ.get("GD_GEX_MAX_AGE_HOURS", "96"))
+    age_h = (now - t).total_seconds() / 3600
+    if age_h > max_age:
         use = False
         warn.append(f"map is {age_h:.0f} h old (limit {max_age:.0f} h, GD_GEX_MAX_AGE_HOURS): not used")
-    # 2. Same underlying and day: spot on the map vs last close
-    spot = r.get("spot_on_map")
-    gap_limit = float(os.environ.get("GD_GEX_MAX_SPOT_GAP_PCT", "5"))
-    if isinstance(spot, (int, float)) and spot > 0 and last_close:
-        gap = abs(spot / last_close - 1) * 100
-        if gap > gap_limit:
+    if age_h < -1:
+        warn.append(f"map time {t.isoformat(timespec='minutes')} is in the future: check --gex-asof")
+    session = t.astimezone(ET).date()
+    if last_bar_date:
+        lb = date.fromisoformat(str(last_bar_date)[:10])
+        if session < lb:
             use = False
-            warn.append(f"spot on map {spot:g} is {gap:.1f}% from last close {last_close:g} (limit {gap_limit:g}%): "
-                        "wrong ticker, wrong day or a misread; map not used")
-    tk = (r.get("ticker_on_map") or "").upper().replace("$", "").strip()
-    if tk and tk != sym.upper():
-        warn.append(f"map is for {tk}, you are trading {sym.upper()}: levels may need scaling (e.g. SPX is ~10x SPY)")
-    # 3. Drop levels too far from price to matter (usually misreads)
-    def near(x):
-        return isinstance(x, (int, float)) and last_close and abs(x / last_close - 1) <= MAX_LEVEL_DISTANCE
+            warn.append(f"map is from the {session} session but prices already include {lb}: positioning has changed, not used")
+    # 2. Same underlying and day
+    gap_limit = float(os.environ.get("GD_GEX_MAX_SPOT_GAP_PCT", "5"))
+    spots = [_num(m.get("spot")) for m in maps] + [_num(r.get("spot_on_map"))]
+    for spot in [s for s in spots if s]:
+        if last_close and abs(spot / last_close - 1) * 100 > gap_limit:
+            use = False
+            warn.append(f"spot on map {spot:g} is {abs(spot / last_close - 1) * 100:.1f}% from last close {last_close:g} "
+                        f"(limit {gap_limit:g}%): wrong ticker, wrong day or a misread; not used")
+            break
+    for tk in {(m.get("ticker") or "").upper().replace("$", "").strip() for m in maps} | {(r.get("ticker_on_map") or "").upper().strip()}:
+        if tk and tk != sym.upper():
+            warn.append(f"map is for {tk}, you are trading {sym.upper()}: levels may need scaling (e.g. SPX is ~10x SPY)")
+    # 3. Grid maps: Python computes the levels; the starred cell must be the largest cell copied
+    computed = derive(r.get("cells") or [], last_close) if last_close else {}
+    for m in maps:
+        k, star = m.get("kind"), m.get("starred") or {}
+        if k in computed and _num(star.get("value_k")) is not None:
+            king = computed[k]["king"]
+            if abs(king["value_k"] - float(star["value_k"])) > max(1.0, abs(float(star["value_k"])) * 0.01):
+                warn.append(f"{k}: the starred cell ({star.get('strike')}, {star.get('expiry')}, {star['value_k']:,.1f}K) "
+                            f"is not the largest cell copied ({king['strike']:g}, {king['expiry']}, {king['value_k']:,.1f}K): "
+                            "the copy may be incomplete or misread")
+                r["read_confidence"] = "low"
+    if computed.get("GEX"):
+        ns = computed["GEX"]["near_spot_k"]
+        r["gamma_regime"] = "positive" if ns > 0 else "negative" if ns < 0 else "mixed"
+    # 4. Eyeballed levels (maps without numbers): drop levels too far from price to matter
+    near = lambda x: isinstance(x, (int, float)) and last_close and abs(x / last_close - 1) <= MAX_LEVEL_DISTANCE
     for k in ("zero_gamma", "call_wall", "put_wall"):
         if r.get(k) is not None and not near(r[k]):
             warn.append(f"{k} {r[k]} is over 30% from last close: dropped")
             r[k] = None
-    for k in ("largest_positive_gex", "largest_negative_gex", "vex_levels"):
+    for k in ("largest_positive_gex", "largest_negative_gex"):
         lv = [x for x in (r.get(k) or []) if isinstance(x, dict)]
         kept = [x for x in lv if near(x.get("price"))]
         if len(kept) < len(lv):
             warn.append(f"{len(lv) - len(kept)} {k} level(s) over 30% from last close: dropped")
         r[k] = kept[:3]
     if r.get("read_confidence") == "low":
-        warn.append("model read confidence is low: check the levels in this report against your heatmap")
-    r.update(use=use, as_of=t.isoformat(timespec="minutes") if t else None, as_of_source=src, warnings=warn,
-             age_hours=round(age_h, 1) if age_h is not None else None)
+        warn.append("read confidence is low: check the levels in this report against your heatmap")
+    r.update(use=use, as_of=t.isoformat(timespec="minutes"), as_of_source=src, session=str(session), warnings=warn,
+             age_hours=round(age_h, 1), computed=computed, last_close=last_close)
     return r
 
 
-def as_text(r):
+def _k(v):
+    return f"{v / 1000:+,.2f}M" if abs(v) >= 1000 else f"{v:+,.1f}K"
+
+
+def _computed_text(kind, c, spot):
+    kv = lambda x: "n/a" if not x else f"{x[0]:g} ({_k(x[1])})"
+    lines = [f"{kind} (computed in Python from {c['cells']} copied cells, expiries {c['expiries'][0]} to {c['expiries'][-1]}; "
+             f"net = sum across those expiries, in the map's dollar units)",
+             f"  Net {kind} within 1.5% of spot {spot:g}: {_k(c['near_spot_k'])}",
+             f"  Largest positive net {kind}: above spot {kv(c['pos_above'])}, below spot {kv(c['pos_below'])}",
+             f"  Largest negative net {kind}: above spot {kv(c['neg_above'])}, below spot {kv(c['neg_below'])}",
+             f"  Biggest strikes by size: " + ", ".join(f"{k:g} ({_k(v)})" for k, v in c["top"]),
+             f"  Biggest single cell: {c['king']['strike']:g} expiring {c['king']['expiry']} ({_k(c['king']['value_k'])})",
+             "  Biggest cell per expiry: " + "; ".join(f"{e}: {float(x['strike']):g} ({_k(float(x['value_k']))})"
+                                                       for e, x in c["per_expiry"].items())]
+    return "\n".join(lines)
+
+
+def as_text(r, spot=None):
     """The block that goes into the prompts. Empty when the map is not used."""
     if not r or not r.get("use"):
         return ""
-    lv = lambda xs: ", ".join(f"{x['price']:g}" + (f" ({x['note']})" if x.get("note") else "") for x in xs or []) or "n/a"
+    spot = spot or r.get("last_close")
     num = lambda v: "n/a" if v is None else f"{v:g}"
-    lines = [f"OPTIONS POSITIONING (trader-supplied GEX/VEX heatmap, read by {r.get('model', 'a model')}; "
-             f"as of {r['as_of']} from {r['as_of_source']}; read confidence {r.get('read_confidence')})",
-             f"Ticker on map: {r.get('ticker_on_map') or 'n/a'} · spot on map {num(r.get('spot_on_map'))} · expiries {r.get('expiries') or 'n/a'}",
-             f"Gamma regime at spot: {r.get('gamma_regime')} · zero-gamma flip {num(r.get('zero_gamma'))} · "
-             f"call wall {num(r.get('call_wall'))} · put wall {num(r.get('put_wall'))}",
-             f"Largest +GEX strikes: {lv(r.get('largest_positive_gex'))}",
-             f"Largest -GEX strikes: {lv(r.get('largest_negative_gex'))}",
-             f"VEX (vanna): {r.get('vex_bias') or 'n/a'}; levels: {lv(r.get('vex_levels'))}"]
+    lv = lambda xs: ", ".join(f"{x['price']:g}" + (f" ({x['note']})" if x.get("note") else "") for x in xs or []) or "n/a"
+    maps = r.get("maps") or []
+    lines = [f"OPTIONS POSITIONING (trader-supplied heatmaps: {', '.join(m.get('kind', '?') for m in maps) or 'notes'}; "
+             f"as of {r['as_of']} from {r['as_of_source']}, session {r.get('session')}; read by {r.get('model', 'a model')}, "
+             f"confidence {r.get('read_confidence')})",
+             f"Gamma regime near spot: {r.get('gamma_regime')}"]
+    comp = r.get("computed") or {}
+    for kind in KINDS:
+        if kind in comp:
+            lines.append(_computed_text(kind, comp[kind], spot))
+    if not comp:   # eyeballed read only
+        lines += [f"Zero-gamma flip {num(r.get('zero_gamma'))} · call wall {num(r.get('call_wall'))} · put wall {num(r.get('put_wall'))}",
+                  f"Largest +GEX strikes: {lv(r.get('largest_positive_gex'))}", f"Largest -GEX strikes: {lv(r.get('largest_negative_gex'))}",
+                  f"VEX (vanna): {r.get('vex_bias') or 'n/a'}"]
+    exps = sorted({e for m in maps for e in (m.get("expiries") or [])})
+    if exps:
+        lines.append(f"Expiries shown: {exps[0]} to {exps[-1]}. The maps say nothing about positioning after {exps[-1]}.")
     if r.get("user_notes"):
         lines.append(f"Trader's notes: {r['user_notes']}")
     if r.get("warnings"):
@@ -173,7 +306,7 @@ def as_text(r):
     return "\n".join(lines)
 
 
-def read(llm, sym, last_close, paths=(), notes=(), as_of=None, dry_run=False):
+def read(llm, sym, last_close, paths=(), notes=(), as_of=None, dry_run=False, last_bar_date=None):
     """Returns (checked read dict or None, stage dict for the report)."""
     images, ntext, files, mtimes = load(paths, notes)
     if not images and not ntext:
@@ -181,9 +314,12 @@ def read(llm, sym, last_close, paths=(), notes=(), as_of=None, dry_run=False):
     model = model_for("reader")
     stage = {"stage": "GEX/VEX heatmap (your input)", "model": model, "command": "files: " + (", ".join(files) or "notes only"),
              "output": "", "stderr": ""}
-    prompt = READ.format(sym=sym.upper(), last=f"{last_close:g}" if last_close else "n/a", notes=ntext or "(none)")
+    w = float(os.environ.get("GD_GEX_WINDOW_PCT", "10")) / 100
+    lo, hi = (f"{last_close * (1 - w):.2f}", f"{last_close * (1 + w):.2f}") if last_close else ("any", "any")
+    prompt = READ.format(sym=sym.upper(), last=f"{last_close:g}" if last_close else "n/a", today=date.today().isoformat(),
+                         lo=lo, hi=hi, notes=ntext or "(none)")
     try:
-        raw = parse_json(llm.ask("GEX/VEX reader", model, "You transcribe options-positioning charts exactly.", prompt,
+        raw = parse_json(llm.ask("GEX/VEX reader", model, "You copy numbers from options-positioning charts exactly.", prompt,
                                  schema=SCHEMA, images=images))
     except Exception as e:
         return None, {**stage, "status": "failed: not used", "stderr": str(e)[:600]}
@@ -191,8 +327,7 @@ def read(llm, sym, last_close, paths=(), notes=(), as_of=None, dry_run=False):
         return None, {**stage, "status": "dry-run", "output": f"{len(images)} image(s), {len(ntext)} characters of notes"}
     if "gamma_regime" not in raw:
         return None, {**stage, "status": "failed: unreadable answer, not used", "output": json.dumps(raw)[:2000]}
-    r = check(raw, sym, last_close, as_of, mtimes)
-    r["model"], r["files"] = model, files
-    status = "ok (used)" if r["use"] else "not used: " + "; ".join(w for w in r["warnings"] if "not used" in w)
-    shown = as_text({**r, "use": True})
-    return r, {**stage, "status": status, "output": shown}
+    r = check(raw, sym, last_close, as_of, mtimes, last_bar_date=last_bar_date)
+    r["model"], r["files"], r["last_close"] = model, files, last_close
+    status = "ok (used)" if r["use"] else "not used: " + "; ".join(x for x in r["warnings"] if "not used" in x)
+    return r, {**stage, "status": status, "output": as_text({**r, "use": True})}

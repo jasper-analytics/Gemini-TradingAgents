@@ -80,7 +80,7 @@ gemini-tradingagents AAPL                       # all stages, one Markdown repor
 gemini-tradingagents AAPL --fast                # cheapest mode (see Cost)
 gemini-tradingagents AAPL --only brain,vibe     # pick stages (brain, vibe, committee, aihf); the judge always runs
 gemini-tradingagents --dry-run AAPL             # print every command that would run, call nothing
-gemini-tradingagents SPY --gex gex.png         # add your GEX/VEX heatmap (see below)
+gemini-tradingagents AAPL --fast --gex gex.webp --gex vex.webp   # add your GEX/VEX heatmaps (see below)
 gemini-tradingagents AAPL --paper               # print the Alpaca PAPER bracket order from the latest verdict
 gemini-tradingagents AAPL --paper --send        # send it to Alpaca PAPER (paper-api.alpaca.markets only)
 gemini-tradingagents audit strategy.py --report backtest.txt   # Neon lists bugs, Carbon confirms each one
@@ -163,24 +163,29 @@ Yahoo Finance data is for personal use. gemini-tradingagents fetches data at run
 
 ## Your GEX / VEX heatmaps
 
-Add your own options-positioning view to any run. Screenshots and typed notes both work, and you can repeat the flags:
+Add your own options-positioning view to any run. Built for grid heatmaps such as Skylit's (a row per strike, a column per expiry, the value printed in each cell, the largest cell starred, a timestamp like "Nov 27, 12:59:59 PM ET"). Other heatmap styles and typed notes work too.
 
 ```
-gemini-tradingagents SPY --gex gex.png --gex vex.png
-gemini-tradingagents SPY --gex gex.png --gex-note "0DTE heavy, call wall 600, flip 590" --gex-asof "2026-11-30 21:45"
-gemini-tradingagents SPY --gex levels.txt          # notes file only, no image
+gemini-tradingagents AAPL --fast --gex aapl-gex.webp --gex aapl-vex.webp
+gemini-tradingagents AAPL --fast --gex aapl-gex.webp --gex-note "watching 365 into Friday"
+gemini-tradingagents AAPL --fast --gex levels.txt          # notes file only, no image
 ```
 
-One vision call (`GD_MODEL_READER`, default `gemini-4-carbon`) reads the images and notes into fixed fields: gamma regime at spot, zero-gamma flip, call wall, put wall, the three largest +GEX and -GEX strikes, and the vanna (VEX) bias. Your typed notes win over the image when they disagree. Python then decides whether the read is used:
+1. One vision call (`GD_MODEL_READER`, default `gemini-4-carbon`) **copies** every non-zero cell for strikes within `GD_GEX_WINDOW_PCT` (default 10%) of the last close, plus each map's timestamp, spot, expiries and starred cell. It does not interpret them.
+2. **Python computes the levels** from those numbers: net GEX and VEX per strike summed across expiries, the largest positive and negative strikes above and below spot, the net value within 1.5% of spot (its sign is the gamma regime shown), and the biggest cell per expiry.
+3. **Python checks the read.** A map that fails is not passed to Neon or the judge:
 
 | Check | Default | `.env` |
 |---|---|---|
-| Map older than this is **not used** | 24 h | `GD_GEX_MAX_AGE_HOURS` |
-| Spot on the map further than this from the last close: **not used** | 5% | `GD_GEX_MAX_SPOT_GAP_PCT` |
-| Levels more than 30% from the last close | dropped as misreads | |
-| Ticker on the map differs from the one you run (e.g. SPX map, SPY trade) | warning only | |
+| The starred cell must be the largest cell copied | otherwise flagged as incomplete, confidence low | |
+| Map from an older session than the latest price bar (a Friday map is fresh until Monday's bar exists) | not used | |
+| Map older than this | not used | `GD_GEX_MAX_AGE_HOURS` (96) |
+| Spot on the map further than this from the last close | not used | `GD_GEX_MAX_SPOT_GAP_PCT` (5) |
+| Map for another ticker (SPX map, SPY trade) | warning | |
 
-The as-of time comes from `--gex-asof` first, then the time printed on the map, then the file's modification time. A time with no zone counts as your computer's local time. A map that is used goes to Neon's brief, the data pack (so `--fast`'s committee sees it) and the Carbon judge, which treats it as context for where to place the stop and targets, not as an edge in itself. The default 4-agent Vibe-Trading committee only takes a ticker, so it does not see the map. The hard rules and trading laws are unchanged. The report has a "Your GEX/VEX input" section with the read, its age and any warnings. `journal.csv` gets a `gex_map` column, and `gemini-tradingagents score` compares hit rate and Brier score for calls made with and without your map.
+The map time is your `--gex-asof` if given, else the time printed on the map ("ET" is read as US Eastern), else the file's modification time. A time you type with no zone counts as your computer's local time.
+
+A used map goes to Neon's brief, the data pack (so `--fast`'s one-call committee sees it) and the Carbon judge, which uses it to place the stop and targets, not as an edge in itself, and is told the maps say nothing about expiries after the last column. The default 4-agent Vibe-Trading committee only takes a ticker, so use `--fast` if you want the committee to see your maps. The hard rules and trading laws are unchanged. The report has a "Your GEX/VEX input" section with the computed levels, the map's session and any warnings. `journal.csv` gets a `gex_map` column, and `gemini-tradingagents score` compares hit rate and Brier score for calls made with and without your maps.
 
 ## See it on TradingView
 

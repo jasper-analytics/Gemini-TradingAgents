@@ -96,7 +96,7 @@ def run(llm, sym, out_dir, capital=10_000, dry_run=False, only=None, deep=False,
     gmap, gstage = (None, None)
     if gex:
         gmap, gstage = options_map.read(llm, sym, m.get("last_close"), gex.get("paths", ()), gex.get("notes", ()),
-                                        gex.get("as_of"), dry_run)
+                                        gex.get("as_of"), dry_run, last_bar_date=m.get("date"))
     gtxt = options_map.as_text(gmap)
     ctx = mtxt + ("\n\n" + gtxt if gtxt else "")   # what Neon and Carbon read: Python metrics + your map
     todo = only or ["brain", "vibe", "committee"] + (["aihf"] if stages.has_aihf_data() else [])
