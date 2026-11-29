@@ -61,10 +61,10 @@ class MapLLM:
     def __init__(self, read, verdict):
         self.usage, self.read, self.verdict, self.calls = Usage(), read, verdict, []
 
-    def ask(self, role, model, system, prompt, json_mode=False, schema=None, images=None):
+    def ask(self, role, model, system, prompt, json_mode=False, schema=None, images=None, max_output_tokens=None):
         self.calls.append((role, prompt, images))
         if role == "GEX/VEX reader":
-            return json.dumps(self.read)
+            return json.dumps({"map": {"kind": "GEX"}, "cells": [], **self.read})
         if role == "brain":
             return json.dumps(PLAN)
         return json.dumps(self.verdict)
@@ -193,3 +193,33 @@ def test_skylit_incomplete_copy_is_flagged():
 def test_et_timestamp_without_year():
     t = options_map._parse_time("Nov 27, 12:59:59 PM ET", now=MON_SGT_0117)
     assert t.astimezone(timezone.utc) == datetime(2026, 11, 27, 17, 59, 59, tzinfo=timezone.utc)
+
+
+def test_empty_read_is_not_used(monkeypatch, tmp_path):
+    """What happened on the first real run: one map label, no numbers. It must not reach Neon or the judge."""
+    _patch(monkeypatch, {})
+    empty = {"map": {"kind": "GEX"}, "cells": [], "gamma_regime": "unclear", "read_confidence": "high"}
+    llm = MapLLM(empty, {"verdict": "NO-GO", "decision": "no trade", "reasons": ["r"]})
+    out = _tmp()
+    r = desk.run(llm, "TEST", out, gex={"paths": [_png(tmp_path)], "notes": [], "as_of": None})
+    assert not r["options_map"]["use"] and "no numbers" in r["options_stage"]["status"]
+    assert all("OPTIONS POSITIONING" not in c[1] for c in llm.calls if c[0] != "GEX/VEX reader")
+    assert any(f.endswith("-gex-read.json") for f in os.listdir(out))          # raw answer kept for checking
+
+
+def test_one_reader_call_per_image_and_notes_need_none(monkeypatch, tmp_path):
+    _patch(monkeypatch, {})
+    gex_part = {"map": {**SKYLIT["maps"][0]}, "cells": _cells("GEX", GEX_ROWS), "gamma_regime": "unclear", "read_confidence": "high"}
+    vex_part = {"map": {**SKYLIT["maps"][1]}, "cells": _cells("VEX", VEX_ROWS), "gamma_regime": "unclear", "read_confidence": "medium"}
+    merged = options_map._merge([gex_part, vex_part])
+    assert [m["kind"] for m in merged["maps"]] == ["GEX", "VEX"] and merged["read_confidence"] == "medium"
+    assert len(merged["cells"]) == len(gex_part["cells"]) + len(vex_part["cells"])
+    llm = MapLLM({}, {"verdict": "NO-GO", "decision": "no trade", "reasons": ["r"]})
+    p2 = tmp_path / "vex.png"
+    p2.write_bytes(b"\x89PNG other")
+    desk.run(llm, "TEST", _tmp(), gex={"paths": [_png(tmp_path), str(p2)], "notes": ["watch 365"], "as_of": None})
+    reader = [c for c in llm.calls if c[0] == "GEX/VEX reader"]
+    assert len(reader) == 2 and all(len(c[2]) == 1 for c in reader)            # one image per call, notes not sent
+    r = options_map.check({"maps": [], "cells": [], "gamma_regime": "unclear", "read_confidence": "high",
+                           "user_notes": "call wall 365", "images": 0}, "AAPL", 358.54, now=MON_SGT_0117)
+    assert r["use"] and "call wall 365" in options_map.as_text(r)               # notes alone are passed on verbatim

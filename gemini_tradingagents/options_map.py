@@ -56,7 +56,7 @@ MAP = {"type": "OBJECT", "properties": {
                                                                     "value_k": {"type": "NUMBER"}}}},
     "required": ["kind"]}
 SCHEMA = {"type": "OBJECT", "properties": {
-    "maps": {"type": "ARRAY", "items": MAP},
+    "map": MAP,
     "cells": {"type": "ARRAY", "items": CELL},
     "gamma_regime": {"type": "STRING", "enum": ["positive", "negative", "mixed", "unclear"]},
     "zero_gamma": {"type": "NUMBER", "nullable": True},
@@ -68,32 +68,24 @@ SCHEMA = {"type": "OBJECT", "properties": {
     "user_notes": {"type": "STRING", "nullable": True},
     "read_confidence": {"type": "STRING", "enum": ["low", "medium", "high"]},
     "unreadable": {"type": "ARRAY", "items": {"type": "STRING"}}},
-    "required": ["maps", "gamma_regime", "read_confidence"]}
+    "required": ["map", "cells", "gamma_regime", "read_confidence"]}
 
-READ = """You transcribe options dealer-positioning heatmaps (GEX = gamma exposure, VEX = vanna exposure) for {sym}.
-Last close from Yahoo Finance: {last}. Today is {today}.
+READ = """This image is ONE options dealer-positioning heatmap (GEX = gamma exposure, VEX = vanna exposure) for {sym}.
+Last close from Yahoo Finance: {last}. Today is {today}. Your job is to COPY numbers, not to interpret them.
 
-For EACH image, fill one entry in `maps`:
-- kind: GEX or VEX from the label in the header (OTHER if neither); ticker and spot as printed in the header.
-- as_of: the timestamp printed on the map as ISO 8601 WITH the UTC offset. "ET" is US Eastern: -05:00 from early
-  November to mid March, -04:00 otherwise. If the year is missing, take it from the expiry column dates.
-- expiries: every expiry column, as YYYY-MM-DD, left to right.
-- starred: the cell marked with a star (*, ★): its expiry, strike and value.
-
-GRID MAPS (a row per strike, a column per expiry, a dollar value printed in each cell): copy into `cells` every
-NON-ZERO cell whose strike is between {lo} and {hi}, for every expiry column, from every map. One entry per cell:
-kind, expiry (YYYY-MM-DD), strike, value_k = the printed number in thousands with its sign ("-$1,514.0K" -> -1514.0;
-"$9.9M" -> 9900). Copy digits exactly as printed. Do not skip rows, round, or interpret. Skip cells printed as $0.0K.
-
-MAPS WITHOUT PRINTED NUMBERS: leave `cells` empty and read by eye: gamma_regime at spot, zero_gamma, call_wall,
-put_wall, largest_positive_gex / largest_negative_gex (up to 3 strikes each), vex_bias. Use null when you cannot read.
-For grid maps you may leave those fields null and gamma_regime "unclear": Python computes them from `cells`.
-
-Also: user_notes (the trader's notes below, summarised, keeping every number), read_confidence, and `unreadable`
-(anything you could not read, or where the notes disagree with an image; the notes win).
-
-TRADER'S NOTES
-{notes}"""
+1. `map`: kind (GEX or VEX, from the label in the header; OTHER if neither), ticker and spot as printed in the header,
+   as_of = the timestamp printed on the map as ISO 8601 WITH the UTC offset ("ET" is US Eastern: -05:00 from early
+   November to mid March, -04:00 otherwise; if the year is missing take it from the expiry dates), expiries = every
+   expiry column as YYYY-MM-DD left to right, starred = the cell marked with a star (expiry, strike, value_k).
+2. `cells`: if the map is a grid with a dollar value printed in each cell, you MUST copy every NON-ZERO cell whose
+   strike is between {lo} and {hi}, in every expiry column. That is usually 50 to 200 entries; an empty list is
+   wrong for such a map. One entry per cell: kind (same as the map), expiry (YYYY-MM-DD), strike, value_k = the printed
+   number in thousands with its sign ("-$1,514.0K" -> -1514.0; "$9.9M" -> 9900). Copy digits exactly. Skip cells
+   printed as $0.0K. Do not skip rows, round, or interpret.
+3. Only if the map has NO printed numbers: leave `cells` empty and read by eye gamma_regime at spot, zero_gamma,
+   call_wall, put_wall, largest_positive_gex / largest_negative_gex (up to 3 each), vex_bias; null when unreadable.
+   For a grid map, set gamma_regime "unclear" and leave those null: Python computes them from `cells`.
+4. read_confidence, and `unreadable`: anything you could not read."""
 
 
 def load(paths=(), notes=()):
@@ -251,6 +243,14 @@ def check(read, sym, last_close, as_of_flag=None, mtimes=(), now=None, last_bar_
         if len(kept) < len(lv):
             warn.append(f"{len(lv) - len(kept)} {k} level(s) over 30% from last close: dropped")
         r[k] = kept[:3]
+    eyeballed = any(r.get(k) is not None for k in ("zero_gamma", "call_wall", "put_wall")) or any(
+        r.get(k) for k in ("largest_positive_gex", "largest_negative_gex")) or bool(r.get("vex_bias"))
+    if r.get("images", 0) and not computed and not eyeballed:
+        use = False
+        warn.append("the reader returned no numbers or levels from your image(s): not used (see the -gex-read.json file)")
+    for m in maps:
+        if m.get("kind") in KINDS and not m.get("as_of"):
+            warn.append(f"{m['kind']} map: no timestamp read from the image; pass --gex-asof")
     if r.get("read_confidence") == "low":
         warn.append("read confidence is low: check the levels in this report against your heatmap")
     r.update(use=use, as_of=t.isoformat(timespec="minutes"), as_of_source=src, session=str(session), warnings=warn,
@@ -306,28 +306,57 @@ def as_text(r, spot=None):
     return "\n".join(lines)
 
 
+def _merge(parts):
+    """Combine the per-image reads into one."""
+    out = {"maps": [], "cells": [], "gamma_regime": "unclear", "read_confidence": "high", "unreadable": [],
+           "largest_positive_gex": [], "largest_negative_gex": []}
+    rank = {"low": 0, "medium": 1, "high": 2}
+    for p in parts:
+        m = p.get("map") or {}
+        out["maps"].append(m)
+        out["cells"] += [{**c, "kind": m.get("kind") if m.get("kind") in KINDS else c.get("kind")} for c in p.get("cells") or []]
+        out["unreadable"] += p.get("unreadable") or []
+        if rank.get(p.get("read_confidence"), 0) < rank[out["read_confidence"]]:
+            out["read_confidence"] = p.get("read_confidence") or "low"
+        for k in ("zero_gamma", "call_wall", "put_wall", "vex_bias"):
+            if out.get(k) is None and p.get(k) is not None:
+                out[k] = p[k]
+        for k in ("largest_positive_gex", "largest_negative_gex"):
+            out[k] += p.get(k) or []
+        if p.get("gamma_regime") not in (None, "unclear"):
+            out["gamma_regime"] = p["gamma_regime"]
+    return out
+
+
 def read(llm, sym, last_close, paths=(), notes=(), as_of=None, dry_run=False, last_bar_date=None):
-    """Returns (checked read dict or None, stage dict for the report)."""
+    """Returns (checked read dict or None, stage dict for the report). One reader call per image; notes need no call."""
     images, ntext, files, mtimes = load(paths, notes)
     if not images and not ntext:
         return None, None
     model = model_for("reader")
     stage = {"stage": "GEX/VEX heatmap (your input)", "model": model, "command": "files: " + (", ".join(files) or "notes only"),
-             "output": "", "stderr": ""}
+             "output": "", "stderr": "", "raw": []}
     w = float(os.environ.get("GD_GEX_WINDOW_PCT", "10")) / 100
     lo, hi = (f"{last_close * (1 - w):.2f}", f"{last_close * (1 + w):.2f}") if last_close else ("any", "any")
-    prompt = READ.format(sym=sym.upper(), last=f"{last_close:g}" if last_close else "n/a", today=date.today().isoformat(),
-                         lo=lo, hi=hi, notes=ntext or "(none)")
-    try:
-        raw = parse_json(llm.ask("GEX/VEX reader", model, "You copy numbers from options-positioning charts exactly.", prompt,
-                                 schema=SCHEMA, images=images))
-    except Exception as e:
-        return None, {**stage, "status": "failed: not used", "stderr": str(e)[:600]}
-    if raw.get("dry_run"):
-        return None, {**stage, "status": "dry-run", "output": f"{len(images)} image(s), {len(ntext)} characters of notes"}
-    if "gamma_regime" not in raw:
-        return None, {**stage, "status": "failed: unreadable answer, not used", "output": json.dumps(raw)[:2000]}
-    r = check(raw, sym, last_close, as_of, mtimes, last_bar_date=last_bar_date)
+    prompt = READ.format(sym=sym.upper(), last=f"{last_close:g}" if last_close else "n/a", today=date.today().isoformat(), lo=lo, hi=hi)
+    parts = []
+    for n, img in enumerate(images, 1):
+        try:
+            raw = parse_json(llm.ask("GEX/VEX reader", model, "You copy numbers from options-positioning charts exactly.", prompt,
+                                     schema=SCHEMA, images=[img],
+                                     max_output_tokens=int(os.environ.get("GD_READER_MAX_TOKENS", "32768"))))
+        except Exception as e:
+            return None, {**stage, "status": f"failed on image {n}: not used", "stderr": str(e)[:600]}
+        stage["raw"].append(raw)
+        if raw.get("dry_run"):
+            return None, {**stage, "status": "dry-run", "output": f"{len(images)} image(s), {len(ntext)} characters of notes"}
+        if "map" not in raw and "cells" not in raw:
+            return None, {**stage, "status": f"failed: unreadable answer for image {n}, not used", "output": json.dumps(raw)[:2000]}
+        parts.append(raw)
+    merged = _merge(parts) if parts else {"maps": [], "cells": [], "gamma_regime": "unclear", "read_confidence": "high"}
+    merged["user_notes"] = ntext or None
+    merged["images"] = len(images)
+    r = check(merged, sym, last_close, as_of, mtimes, last_bar_date=last_bar_date)
     r["model"], r["files"], r["last_close"] = model, files, last_close
     status = "ok (used)" if r["use"] else "not used: " + "; ".join(x for x in r["warnings"] if "not used" in x)
     return r, {**stage, "status": status, "output": as_text({**r, "use": True})}
