@@ -161,6 +161,26 @@ def gex_split(cs):
 
 
 
+LABELS = ("vol_state", "phase", "alignment", "configuration", "fit", "playbook", "size_tier")
+
+
+def label_table(done, label, min_n=1):
+    """Settled shadow trades grouped by one label: value, settled, hit rate, average R."""
+    groups = {}
+    for c in done:
+        v = (c.get("labels") or {}).get(label) or ""
+        if label == "vol_state":
+            v = v.split("/")[0]          # VIX state only; the stock's own trend is the part after the slash
+        if v:
+            groups.setdefault(v, []).append(c)
+    rows = []
+    for v, g in sorted(groups.items(), key=lambda kv: -len(kv[1])):
+        if len(g) >= min_n:
+            rows.append(f"  {label:13s} {v[:28]:28s} | {len(g):3d} | {sum(c['outcome'] == 'win' for c in g) / len(g):5.2f} | "
+                        f"{sum(c['r'] for c in g) / len(g):+5.2f}")
+    return rows
+
+
 def shadow_calls(path):
     """Shadow trades from reports/shadow.csv; a rerun of the same symbol, source and side on the same day counts once."""
     p = Path(path)
@@ -182,7 +202,8 @@ def shadow_calls(path):
             seen.add(key)
             kind = "strategy" if str(r.get("source", "")).startswith("strategy") else r.get("source", "")
             out.append({"date": d, "symbol": r["symbol"], "source": r.get("source", ""), "kind": kind, "side": r["side"],
-                        "entry": e, "stop": s, "horizon": int(h), "gex": r.get("gex_map") == "used"})
+                        "entry": e, "stop": s, "horizon": int(h), "gex": r.get("gex_map") == "used",
+                        "labels": {k: (r.get(k) or "") for k in LABELS}})
     return out
 
 
@@ -233,6 +254,9 @@ def shadow_report(path, bars_fn):
         ar = f"{sum(c['r'] for c in g) / len(g):+6.2f}" if g else "   -  "
         gx = f"{len(gg)}, {sum(c['r'] for c in gg) / len(gg):+.2f}" if gg else "0, -"
         lines.append(f"{kind[:30]:30s} | {len(g):7d} | {hr} | {ar} | {gx}")
+    by_label = [row for lab in LABELS for row in label_table(done, lab)]
+    if by_label:
+        lines += ["By label (settled shadow trades): label value | n | hit rate | avg R"] + by_label
     lines.append("Average R above 0 means those NO-GOs gave up profitable trades; below 0 means the desk was right to pass. "
-                 "Needs 20+ settled per source before it means anything.")
+                 "Needs 20+ settled per source or label before it means anything.")
     return "\n".join(lines)

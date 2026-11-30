@@ -99,14 +99,16 @@ def argon_debate(llm, sym, plan_txt, pack, dry_run=False):
 def run(llm, sym, out_dir, capital=10_000, dry_run=False, only=None, deep=False, fast=False, gex=None, earnings=None):
     sym = sym.upper()
     stamp = datetime.now().strftime("%Y%m%d-%H%M")
-    bars = data.daily_bars(sym)
+    from .watch import finished_bars
+    bars, dropped = finished_bars(sym, data.daily_bars(sym))   # never trade on half a session
     m = data.metrics(bars)
-    mtxt = data.fmt_metrics(m)
+    mtxt = data.fmt_metrics(m) + ("\n(Today's unfinished session bar was ignored: run after the US close for final prices.)"
+                                  if dropped else "")
     # Volatility state and calendar: which side of the dealer positioning is active, and when the maps are least reliable
     vix = None
     if not dry_run:
         try:
-            vix = [b[4] for b in data.vix_bars()]
+            vix = [b[4] for b in finished_bars(data.VIX, list(data.vix_bars()))[0]]
         except Exception:
             vix = None
     earn = ({"next": earnings, "last": None, "source": "--earnings"} if earnings else

@@ -12,6 +12,11 @@ DIP = re.compile(r"pull ?back|dip|oversold|rsi|mean.?revers|revert|bounce|suppor
 TREND = re.compile(r"macd|breakout|break.?out|trend|momentum|crossover|cross|channel|donchian|high", re.I)
 
 
+def _w(out, code, text):
+    out["warnings"].append(text)
+    out.setdefault("warning_codes", []).append(code)
+
+
 def strategy_type(name):
     n = name or ""
     if DIP.search(n):
@@ -92,12 +97,13 @@ def read(f, vol, cand, bars=None, atr=None):
     entry, stop = cand.get("entry"), cand.get("stop")
     stype = strategy_type(cand.get("name") or cand.get("source"))
     vs = vol_of(vol)
-    out = {"source": cand.get("source"), "side": side, "strategy_type": stype, "vol_state": vs, "warnings": [], "revisit_if": []}
+    out = {"source": cand.get("source"), "side": side, "strategy_type": stype, "vol_state": vs, "warnings": [],
+           "warning_codes": [], "revisit_if": []}
     flags = (vol or {}).get("flags") or []
     if any("earnings" in x and "in " in x and "session" in x and "ago" not in x for x in flags):
-        out["warnings"].append("earnings inside the window: map and backtest less reliable")
+        _w(out, "earnings", "earnings inside the window: map and backtest less reliable")
     if any("after monthly expiry" in x for x in flags):
-        out["warnings"].append("just after monthly expiry: alignment often unreliable")
+        _w(out, "post_expiry", "just after monthly expiry: alignment often unreliable")
     if not f or side not in ("long", "short"):
         out.update(fit="no map" if not f else "no direction", playbook="none", size_tier="n/a", reward_r=None)
         return out
@@ -112,23 +118,23 @@ def read(f, vol, cand, bars=None, atr=None):
     stress = vs in ("rising", "spike")
     # warnings
     if long_ and vb == "+" and stress:
-        out["warnings"].append("rug risk: +VEX below spot with vol rising (dealers sell); cut fast")
+        _w(out, "rug_risk", "rug risk: +VEX below spot with vol rising (dealers sell); cut fast")
     if long_ and vs == "spike" and f.get("floor") is not None:
-        out["warnings"].append("vol-spike override: back-end vanna can break the +GEX floor")
+        _w(out, "vol_spike", "vol-spike override: back-end vanna can break the +GEX floor")
     for s in f.get("stacked_nodes", []):
         if long_ and s["type"].startswith("rug") and s["upper"] <= (entry or f["spot"]) and (entry or f["spot"]) - s["lower"] <= 1.5 * atr:
-            out["warnings"].append(f"sitting on a rug: +GEX {s['upper']:g} over -GEX {s['lower']:g}; stop belongs below {s['lower']:g}")
+            _w(out, "on_rug", f"sitting on a rug: +GEX {s['upper']:g} over -GEX {s['lower']:g}; stop belongs below {s['lower']:g}")
     if long_ and below == "-" and above == "+":
-        out["warnings"].append("trap configuration (-GEX below / +GEX above): dealers sell the lower edge")
+        _w(out, "trap", "trap configuration (-GEX below / +GEX above): dealers sell the lower edge")
     if not f["king"]["in_zone"]:
-        out["warnings"].append(f"King {f['king']['strike']:g} is dormant (outside the active zone)")
+        _w(out, "king_dormant", f"King {f['king']['strike']:g} is dormant (outside the active zone)")
     chase = False
     if bars and len(bars) > 21 and stype == "trend":
         hi20 = max(b[2] for b in bars[-21:-1])
         lo20 = min(b[3] for b in bars[-21:-1])
         chase = bars[-1][4] > hi20 if long_ else bars[-1][4] < lo20
         if chase:
-            out["warnings"].append("chase: the signal fires on a fresh 20-day breakout; wait for the re-test (playbook C)")
+            _w(out, "chase", "chase: the signal fires on a fresh 20-day breakout; wait for the re-test (playbook C)")
     # fit
     if long_:
         if al.startswith("-GEX / -VEX"):
@@ -232,3 +238,19 @@ def text(structure_read, reads):
         body += [f"    - warning: {w}" for w in r.get("warnings", [])]
         body += [f"    - revisit if: {x}" for x in r.get("revisit_if", [])]
     return "\n".join(head + (body or ["- no candidate trade this run"]))
+
+
+LABEL_COLUMNS = ["phase", "configuration", "alignment", "fit", "playbook", "size_tier", "reward_r", "warnings"]
+
+
+def labels(structure_read, trade_read=None):
+    """Flat, short labels for journal.csv / shadow.csv, so `score` can group outcomes by them."""
+    s = structure_read or {}
+    t = trade_read or {}
+    first = lambda x: (x or "").split(" (")[0]
+    return {"phase": (s.get("phase") or "").split(" ")[0] if s.get("available") else "",
+            "configuration": s.get("configuration", "") if s.get("available") else "",
+            "alignment": s.get("alignment_near", "") if s.get("available") else "",
+            "fit": first(t.get("fit")), "playbook": (t.get("playbook") or "").split(" ")[0] if t else "",
+            "size_tier": first(t.get("size_tier")), "reward_r": "" if t.get("reward_r") is None else t["reward_r"],
+            "warnings": "|".join(t.get("warning_codes") or [])}

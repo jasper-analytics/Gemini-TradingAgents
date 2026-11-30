@@ -386,7 +386,7 @@ def combine(a, b):
 
 
 JOURNAL_COLUMNS = ["time_utc", "symbol", "final", "judge", "rules", "laws", "decision", "entry", "stop", "target_1",
-                   "target_2", "p_win", "ev_r", "qty", "laws_not_passed", "gex_map", "exit_mode", "trail", "max_hold_days", "vol_state", "vix", "earnings_in", "post_expiry"]
+                   "target_2", "p_win", "ev_r", "qty", "laws_not_passed", "gex_map", "exit_mode", "trail", "max_hold_days", "vol_state", "vix", "earnings_in", "post_expiry", "phase", "configuration", "alignment", "fit", "playbook", "size_tier", "reward_r", "warnings"]
 
 
 def _append_csv(path, columns, rows):
@@ -412,6 +412,16 @@ def _append_csv(path, columns, rows):
             w.writeheader()
         for row in rows:
             w.writerow({k: ("" if row.get(k) is None else row.get(k)) for k in cols})
+
+
+def _read_fields(r, source=None):
+    """The GEX/VEX read's labels for this run (the judge's trade) or for one shadow candidate (by source)."""
+    from .playbook import labels
+    g = r.get("gex_read") or {}
+    trades = g.get("trades") or []
+    t = next((x for x in trades if x.get("source") == source), None) if source else (
+        next((x for x in trades if x.get("source") == "judge"), None))
+    return labels(g.get("structure"), t) if g else {}
 
 
 def _vol_fields(r):
@@ -444,11 +454,13 @@ def journal(path, r):
            "exit_mode": j.get("exit_mode") or "target", "trail": o.get("trail_amount", ""),
            "max_hold_days": j.get("max_hold_days") if j.get("exit_mode") == "trailing" else ""}
     row.update(_vol_fields(r))
+    row.update(_read_fields(r))
     _append_csv(path, JOURNAL_COLUMNS, [row])
 
 
 SHADOW_COLUMNS = ["time_utc", "symbol", "source", "side", "entry", "stop", "horizon_days", "gex_map", "final", "judge_reason",
-                  "vol_state", "vix", "earnings_in", "post_expiry"]
+                  "vol_state", "vix", "earnings_in", "post_expiry",
+                  "phase", "configuration", "alignment", "fit", "playbook", "size_tier", "reward_r", "warnings"]
 
 
 def shadow_journal(path, r):
@@ -463,4 +475,5 @@ def shadow_journal(path, r):
     _append_csv(path, SHADOW_COLUMNS, [{"time_utc": r.get("generated"), "symbol": r.get("symbol"), "source": x["source"],
                                         "side": x["side"], "entry": x["entry"], "stop": x["stop"],
                                         "horizon_days": os.environ.get("GD_SHADOW_DAYS", "20"), "gex_map": gex,
-                                        "final": r.get("final"), "judge_reason": reason, **vf} for x in sh])
+                                        "final": r.get("final"), "judge_reason": reason, **vf,
+                                        **_read_fields(r, x["source"])} for x in sh])

@@ -47,6 +47,21 @@ def _levels(gmap):
     return {"as_of": gmap.get("as_of"), "levels": lv} if lv else None
 
 
+def read_levels(r):
+    """The levels the playbook triggers need, from the run's map features (None without a used map)."""
+    gm = r.get("options_map") or {}
+    f = gm.get("features") if gm.get("use") else None
+    if not f:
+        return None
+    spot = f["spot"]
+    below = (f["configuration"].get("below") or {})
+    return {"atr": f["atr"], "floor": f.get("floor"),
+            "pit": below.get("strike") if below.get("sign") == "-" else None,
+            "polarity_up": [p["between"][1] for p in f.get("polarity_levels", [])
+                            if p["below_sign"] == "-" and p["above_sign"] == "+" and p["between"][1] > spot],
+            "vex_below": ((f.get("vex") or {}).get("middle") or {}).get("below")}
+
+
 def save_state(r, out_dir):
     """Keep what `watch` needs after a real run. Strategy code is copied, so Vibe can clean its own folders."""
     sym = r["symbol"]
@@ -67,7 +82,8 @@ def save_state(r, out_dir):
     st = {"symbol": sym, "generated": r.get("generated"), "final": r.get("final"), "last_close": m.get("last_close"),
           "last_bar": m.get("date"), "atr14": m.get("atr14"), "strategies": strategies,
           "revisit_if": (r.get("judge") or {}).get("revisit_if") or [], "gex": _levels(r.get("options_map")),
-          "earnings": {k: ((r.get("vol") or {}).get("earnings") or {}).get(k) for k in ("next", "last")}}
+          "earnings": {k: ((r.get("vol") or {}).get("earnings") or {}).get(k) for k in ("next", "last")},
+          "read": read_levels(r)}
     (d / f"{sym}.json").write_text(json.dumps(st, indent=1), encoding="utf-8")
     return d / f"{sym}.json"
 
@@ -151,7 +167,7 @@ def check(st, bars, run=run_strategy, today=None, now=None, vix_closes=None):
                  + (f", {age} days ago)" if age is not None else ")"))
     if dropped:
         lines.append("  (today's session is still open: its unfinished bar is ignored; run watch after the US close)")
-    cal, _ = calendar_lines(st, bars, vix_closes)
+    cal, volctx = calendar_lines(st, bars, vix_closes)
     lines += cal
     due = int(os.environ.get("GD_WATCH_FULL_RUN_DAYS", "7"))
     if age is not None and age >= due:
@@ -198,6 +214,24 @@ def check(st, bars, run=run_strategy, today=None, now=None, vix_closes=None):
                 trig.append(f"judge's condition met: close {word} {lvl:,.2f}")
         else:
             lines.append(f"  reminder (not checkable): {note}")
+    rd = st.get("read")
+    vs = ((volctx or {}).get("vix") or {}).get("state")
+    if rd:
+        a = rd.get("atr") or atr or 0
+        fl, pit = rd.get("floor"), rd.get("pit")
+        if fl is not None and vs not in ("rising", "spike") and any(b[3] <= fl + 0.25 * a and b[4] > fl for b in since_run):
+            lines.append(f"  PLAYBOOK B: a low tapped the floor {fl:g} and closed above it, vol {vs}")
+            trig.append(f"playbook B shelf tap at {fl:g}")
+        if pit is not None and vs == "curl down" and lo is not None and lo <= pit + 0.25 * a:
+            lines.append(f"  PLAYBOOK A: price reached the -GEX pit {pit:g} and the VIX is curling down")
+            trig.append(f"playbook A pit reversal setup at {pit:g}")
+        for lvl in rd.get("polarity_up") or []:
+            if len(closes) >= 3 and closes[-1] > lvl and closes[-2] > lvl and min(closes[:-2]) <= lvl:
+                lines.append(f"  PLAYBOOK C: two closes above polarity level {lvl:g} (into +GEX); buy the re-test, not the break")
+                trig.append(f"playbook C acceptance above {lvl:g}")
+        if rd.get("vex_below") == "+" and vs in ("rising", "spike") and "long" in live_now.values():
+            lines.append("  WARNING rug risk: a strategy is long, +VEX sits below spot and the VIX is " + vs)
+            trig.append("rug risk for a live long (VIX " + vs + ")")
     g = st.get("gex")
     if g:
         crossed = []

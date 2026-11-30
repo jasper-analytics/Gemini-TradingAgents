@@ -269,6 +269,15 @@ the volatility state, for the trade taken or, on a NO-GO, for each shadow candid
 - **warnings** (rug risk, vol-spike override, sitting on a rug, trap configuration, chase, dormant King, earnings,
   post-expiry) and **revisit-if** levels.
 
+The labels (phase, configuration, alignment, fit, playbook, size tier, reward in R, warning codes) are stored in
+`journal.csv` (the judge's trade) and `shadow.csv` (each shadow candidate), and `score` reports settled shadow trades
+grouped by label (n, hit rate, average R), plus the VIX state. `watch` keeps the run's floor, pit, upward polarity
+levels and VEX-below sign, and flags **playbook B** (a low taps the floor and closes above it, vol not rising),
+**playbook A** (price reached the -GEX pit and the VIX is curling down), **playbook C** (two closes above an upward
+polarity level: buy the re-test) and a **rug-risk warning** when a strategy is long, +VEX sits below spot and the VIX
+is rising or spiking. Full runs ignore today's unfinished bar during US hours, like `watch` (Vibe-Trading's own
+backtest data is fetched separately, so run after the US close).
+
 **Observe mode:** the read is not given to the judge and changes no verdict. Labels become size factors, vetoes or GO
 reasons only after `score` shows they help on your tickers.
 
