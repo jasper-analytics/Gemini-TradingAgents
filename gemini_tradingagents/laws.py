@@ -386,15 +386,49 @@ def combine(a, b):
 
 
 JOURNAL_COLUMNS = ["time_utc", "symbol", "final", "judge", "rules", "laws", "decision", "entry", "stop", "target_1",
-                   "target_2", "p_win", "ev_r", "qty", "laws_not_passed", "gex_map", "exit_mode", "trail", "max_hold_days"]
+                   "target_2", "p_win", "ev_r", "qty", "laws_not_passed", "gex_map", "exit_mode", "trail", "max_hold_days", "vol_state", "vix", "earnings_in", "post_expiry"]
+
+
+def _append_csv(path, columns, rows):
+    """Append rows; if an existing file lacks some of `columns`, rewrite it once with those columns added at the end
+    (old rows get them empty), so new fields are never silently dropped."""
+    p = Path(path)
+    if p.exists():
+        with p.open(encoding="utf-8", newline="") as fh:
+            rd = csv.DictReader(fh)
+            have = list(rd.fieldnames or [])
+            old = list(rd) if any(c not in have for c in columns) else None
+        cols = have + [c for c in columns if c not in have]
+        if old is not None:
+            with p.open("w", newline="", encoding="utf-8") as fh:
+                w = csv.DictWriter(fh, fieldnames=cols, extrasaction="ignore")
+                w.writeheader()
+                w.writerows(old)
+    else:
+        cols = list(columns)
+    with p.open("a", newline="", encoding="utf-8") as fh:
+        w = csv.DictWriter(fh, fieldnames=cols, extrasaction="ignore")
+        if not p.exists() or p.stat().st_size == 0:
+            w.writeheader()
+        for row in rows:
+            w.writerow({k: ("" if row.get(k) is None else row.get(k)) for k in cols})
+
+
+def _vol_fields(r):
+    v = r.get("vol") or {}
+    e = v.get("earnings") or {}
+    return {"vol_state": data_vol_label(v), "vix": f"{(v.get('vix') or {}).get('vix'):.2f}" if (v.get("vix") or {}).get("vix") else "",
+            "earnings_in": e.get("sessions_to", ""), "post_expiry": (v.get("expiry") or {}).get("sessions_since", "")}
+
+
+def data_vol_label(v):
+    from .data import vol_label
+    return vol_label(v)
 
 
 def journal(path, r):
     """Audit log: one line per run with the verdicts, the laws that bit and the judge's probability.
-    An existing journal keeps its own columns (older journals simply lack the newer ones)."""
-    p = Path(path)
-    new = not p.exists()
-    cols = JOURNAL_COLUMNS if new else next(csv.reader(p.open(encoding="utf-8")), JOURNAL_COLUMNS)
+    An older journal gets any newer columns added once (its old rows leave them empty)."""
     gm = r.get("options_map")
     lw = r.get("laws") or {}
     j = r.get("judge") or {}
@@ -409,14 +443,12 @@ def journal(path, r):
            "gex_map": "" if r.get("options_stage") is None else ("used" if gm and gm.get("use") else "not used"),
            "exit_mode": j.get("exit_mode") or "target", "trail": o.get("trail_amount", ""),
            "max_hold_days": j.get("max_hold_days") if j.get("exit_mode") == "trailing" else ""}
-    with p.open("a", newline="", encoding="utf-8") as f:
-        w = csv.DictWriter(f, fieldnames=cols, extrasaction="ignore")
-        if new:
-            w.writeheader()
-        w.writerow({k: ("" if row.get(k) is None else row.get(k)) for k in cols})
+    row.update(_vol_fields(r))
+    _append_csv(path, JOURNAL_COLUMNS, [row])
 
 
-SHADOW_COLUMNS = ["time_utc", "symbol", "source", "side", "entry", "stop", "horizon_days", "gex_map", "final", "judge_reason"]
+SHADOW_COLUMNS = ["time_utc", "symbol", "source", "side", "entry", "stop", "horizon_days", "gex_map", "final", "judge_reason",
+                  "vol_state", "vix", "earnings_in", "post_expiry"]
 
 
 def shadow_journal(path, r):
@@ -424,16 +456,11 @@ def shadow_journal(path, r):
     sh = r.get("shadows") or []
     if not sh:
         return
-    p = Path(path)
-    new = not p.exists()
     gm = r.get("options_map")
     gex = "" if r.get("options_stage") is None else ("used" if gm and gm.get("use") else "not used")
     reason = ((r.get("judge") or {}).get("reasons") or [""])[0][:160]
-    with p.open("a", newline="", encoding="utf-8") as f:
-        w = csv.DictWriter(f, fieldnames=SHADOW_COLUMNS, extrasaction="ignore")
-        if new:
-            w.writeheader()
-        for x in sh:
-            w.writerow({"time_utc": r.get("generated"), "symbol": r.get("symbol"), "source": x["source"], "side": x["side"],
-                        "entry": x["entry"], "stop": x["stop"], "horizon_days": os.environ.get("GD_SHADOW_DAYS", "20"),
-                        "gex_map": gex, "final": r.get("final"), "judge_reason": reason})
+    vf = _vol_fields(r)
+    _append_csv(path, SHADOW_COLUMNS, [{"time_utc": r.get("generated"), "symbol": r.get("symbol"), "source": x["source"],
+                                        "side": x["side"], "entry": x["entry"], "stop": x["stop"],
+                                        "horizon_days": os.environ.get("GD_SHADOW_DAYS", "20"), "gex_map": gex,
+                                        "final": r.get("final"), "judge_reason": reason, **vf} for x in sh])

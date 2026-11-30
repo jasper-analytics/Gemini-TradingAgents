@@ -66,7 +66,8 @@ def save_state(r, out_dir):
     m = r.get("metrics") or {}
     st = {"symbol": sym, "generated": r.get("generated"), "final": r.get("final"), "last_close": m.get("last_close"),
           "last_bar": m.get("date"), "atr14": m.get("atr14"), "strategies": strategies,
-          "revisit_if": (r.get("judge") or {}).get("revisit_if") or [], "gex": _levels(r.get("options_map"))}
+          "revisit_if": (r.get("judge") or {}).get("revisit_if") or [], "gex": _levels(r.get("options_map")),
+          "earnings": {k: ((r.get("vol") or {}).get("earnings") or {}).get(k) for k in ("next", "last")}}
     (d / f"{sym}.json").write_text(json.dumps(st, indent=1), encoding="utf-8")
     return d / f"{sym}.json"
 
@@ -123,7 +124,17 @@ def side_run(sig):
     return side, since, n
 
 
-def check(st, bars, run=run_strategy, today=None, now=None):
+def calendar_lines(st, bars, vix_closes=None):
+    """VIX state and the earnings/expiry flags for today, from the saved earnings dates (no lookup)."""
+    e = dict(st.get("earnings") or {})
+    e["source"] = "saved at the last full run"
+    v = data.vol_context(bars, vix_closes, e)
+    x, s_ = v.get("vix"), v.get("stock")
+    head = "  volatility: " + (f"VIX {x['vix']:.2f} {x['state']}" if x else "VIX n/a") + (f" · stock vol {s_['trend']}" if s_ else "")
+    return [head] + [f"  flag: {f}" for f in v["flags"]], v
+
+
+def check(st, bars, run=run_strategy, today=None, now=None, vix_closes=None):
     """One ticker: (lines, triggers). Triggers are the reasons a full run is worth paying for today."""
     today = today or date.today()
     bars, dropped = finished_bars(st["symbol"], bars, now)
@@ -140,6 +151,8 @@ def check(st, bars, run=run_strategy, today=None, now=None):
                  + (f", {age} days ago)" if age is not None else ")"))
     if dropped:
         lines.append("  (today's session is still open: its unfinished bar is ignored; run watch after the US close)")
+    cal, _ = calendar_lines(st, bars, vix_closes)
+    lines += cal
     due = int(os.environ.get("GD_WATCH_FULL_RUN_DAYS", "7"))
     if age is not None and age >= due:
         trig.append(f"last full run is {age} days old (GD_WATCH_FULL_RUN_DAYS {due})")
@@ -204,7 +217,7 @@ def check(st, bars, run=run_strategy, today=None, now=None):
     return lines, trig
 
 
-def watch(out_dir="reports", symbols=None, bars_fn=None):
+def watch(out_dir="reports", symbols=None, bars_fn=None, vix_fn=None):
     d = state_dir(out_dir)
     files = sorted(d.glob("*.json")) if d.is_dir() else []
     if symbols:
@@ -213,6 +226,10 @@ def watch(out_dir="reports", symbols=None, bars_fn=None):
         return ("Nothing to watch yet. Every full run from now on saves its strategies and the judge's conditions in "
                 f"{d}/; `watch` checks them for free.")
     bars_fn = bars_fn or data.daily_bars
+    try:
+        vix_closes = [b[4] for b in finished_bars(data.VIX, [list(b) for b in (vix_fn or data.vix_bars)()])[0]]
+    except Exception:
+        vix_closes = None
     out, todo = [], []
     for f in files:
         st = json.loads(f.read_text(encoding="utf-8"))
@@ -222,7 +239,7 @@ def watch(out_dir="reports", symbols=None, bars_fn=None):
         except Exception as e:
             out.append(f"{st['symbol']}: prices not loaded ({str(e)[:120]})")
             continue
-        lines, trig = check(st, bars)
+        lines, trig = check(st, bars, vix_closes=vix_closes)
         out += lines + [""]
         if trig:
             todo.append(st["symbol"])

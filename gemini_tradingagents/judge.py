@@ -71,6 +71,12 @@ Trading laws (checked again in Python after you; a missing field means NO-GO):
   horizon ends says little about the later part of the trade, so say so when it matters. If it conflicts with the
   price data or the backtest, list that in `conflicts`. If it carries warnings or low read confidence, rely on it
   less. Cite it as "GEX map" or "VEX map" in `reasons`. Ignore it if absent.
+- VOLATILITY AND CALENDAR (computed in Python) gives the VIX state (falling, rising, spike, curl down, mixed), the
+  stock's own volatility trend, monthly expiry and earnings timing, plus FLAG lines. The GEX/VEX map says what dealers
+  could do; the volatility state says which side of it is active. With VIX rising or spiking, positive VEX below spot
+  turns into dealer selling and positive-GEX floors are less reliable; with VIX falling, the same positioning supports
+  price. Do not base a trade on a volatility change that has not started. An earnings date inside the flagged window
+  is an unpaid risk, and maps or backtests near it are less reliable; say so in `reasons` when it matters.
 - Exit mode. "target" (the default): entry, stop and a target, and Python checks reward:risk. "trailing": only for a
   trend strategy from BACKTEST RESULTS whose own exit is a trailing stop or a signal. Give entry, the initial stop,
   trail_atr (the trailing distance in ATR14 from the highest close since entry, as in that strategy's rules),

@@ -218,6 +218,25 @@ A trend strategy that exits on a trailing stop or a signal has no profit target,
 
 Any miss is NO-GO. Each backtest block also says whether that strategy's signal is on at the last bar (from the engine's target_positions.csv), and the judge is told to trade only a strategy whose signal is on now, and to use trailing mode, not reward:risk, for strategies that exit on a signal or a trailing stop. The EV and Kelly laws use the backtest's win rate (minus the 5% margin, and never above the judge's p) and win/loss ratio; the fair-value law does not apply without a target. `score` replays the trailing stop on the daily bars after each call (WIN = exit beyond the entry). On TradingView, 1R and 2R are drawn as reference levels and the panel says the exit is a trailing stop.
 
+## Volatility and calendar (every run and `watch`)
+
+The GEX/VEX map says what dealers *could* do; the volatility state says which side of it is active. Each run now adds
+a Python block, given to Neon and the judge and shown in the report:
+
+- **VIX state** from daily closes: `spike` (a one-day jump of `GD_VIX_SPIKE`, default 15%), `curl down` (a spike in
+  the last 10 sessions and two closes under the 5-day peak since), `rising` (5-day change up and above the 20-day
+  average), `falling` (the reverse), else `mixed`.
+- **The stock's own realised volatility**, 10-day vs 30-day: falling, flat or rising.
+- **Monthly expiry** (third Friday): sessions since the last and until the next; the first `GD_POST_EXPIRY_SESSIONS`
+  (3) sessions after it are flagged, as is the week before it.
+- **Earnings**: the next and last report dates, looked up with yfinance in Vibe-Trading's venv (no key needed). The
+  `GD_EARNINGS_NEAR` (10) sessions before a report and the `GD_POST_EARNINGS` (5) after it are flagged. Pass
+  `--earnings YYYY-MM-DD` if the lookup is wrong or empty; `GD_EARNINGS_LOOKUP=0` turns the lookup off.
+
+`journal.csv` and `shadow.csv` gain `vol_state` (VIX state / stock vol trend), `vix`, `earnings_in` and `post_expiry`
+columns (older files get the columns added once), so `score` can later compare outcomes by volatility state. `watch`
+shows the current VIX state and the earnings/expiry flags for each ticker.
+
 ## Daily routine: `watch` (free), full runs only when it matters
 
 A full run costs about $2, most of it Neon's research, which changes little from day to day. Each real run now saves

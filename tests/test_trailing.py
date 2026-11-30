@@ -239,11 +239,16 @@ def test_journal_records_trailing_and_score_reads_it(tmp_path):
     assert len(cs) == 1 and cs[0]["trail"] == 20.58 and cs[0]["t1"] is None
 
 
-def test_old_journal_keeps_its_columns(tmp_path):
+def test_old_journal_gets_new_columns_and_keeps_rows(tmp_path):
+    import csv
     j = tmp_path / "journal.csv"
-    j.write_text("time_utc,symbol,final\n", encoding="utf-8")
+    j.write_text("time_utc,symbol,final\nold,MSFT,GO\n", encoding="utf-8")
     laws.journal(j, {"generated": "x", "symbol": "AAPL", "final": "NO-GO", "judge": {}, "laws": {}, "rules": {}})
-    assert j.read_text(encoding="utf-8").splitlines() == ["time_utc,symbol,final", "x,AAPL,NO-GO"]
+    rows = list(csv.DictReader(j.open(encoding="utf-8")))
+    head = j.read_text(encoding="utf-8").splitlines()[0].split(",")
+    assert head[:3] == ["time_utc", "symbol", "final"] and "vol_state" in head and "gex_map" in head
+    assert [(r["time_utc"], r["symbol"], r["final"]) for r in rows] == [("old", "MSFT", "GO"), ("x", "AAPL", "NO-GO")]
+    assert rows[0]["vol_state"] == ""
 
 
 def test_desk_end_to_end_trailing(monkeypatch):

@@ -80,7 +80,7 @@ def main(argv=None):
     ap.add_argument("--dry-run", action="store_true", help="show every command, call nothing (no key needed)")
     ap.add_argument("--out", default="reports")
     cmds = {"audit", "doctor", "models", "score", "shadow-backfill", "watch"}
-    takes_value = {"--out", "--only", "--capital", "--report", "--gex", "--gex-note", "--gex-asof"}
+    takes_value = {"--out", "--only", "--capital", "--report", "--gex", "--gex-note", "--gex-asof", "--earnings"}
     first = next((a for i, a in enumerate(argv) if not a.startswith("-") and (i == 0 or argv[i - 1] not in takes_value)), None)
     if first and first not in cmds:
         ap.add_argument("symbol")
@@ -94,6 +94,7 @@ def main(argv=None):
         ap.add_argument("--gex", action="append", default=[], metavar="FILE",
                         help="your GEX/VEX heatmap screenshot (.png/.jpg/.webp) or notes file (.txt/.md/.csv); repeatable")
         ap.add_argument("--gex-note", action="append", default=[], metavar="TEXT", help="typed GEX/VEX notes, e.g. 'call wall 600, flip 590'")
+        ap.add_argument("--earnings", metavar="DATE", help="next earnings date YYYY-MM-DD, if the automatic lookup is wrong or missing")
         ap.add_argument("--gex-asof", metavar="TIME", help="when the heatmap was taken, e.g. '2026-11-30 21:45' (your local time); default: time on the map, else file time")
         args = ap.parse_args(argv)
         out = Path(args.out)
@@ -106,7 +107,8 @@ def main(argv=None):
         from .desk import report_md, run
         llm = Gemini(dry_run=args.dry_run)
         r = run(llm, args.symbol, out, args.capital, args.dry_run, args.only.split(",") if args.only else None, deep=args.deep, fast=args.fast,
-                gex={"paths": args.gex, "notes": args.gex_note, "as_of": args.gex_asof} if (args.gex or args.gex_note) else None)
+                gex={"paths": args.gex, "notes": args.gex_note, "as_of": args.gex_asof} if (args.gex or args.gex_note) else None,
+                earnings=args.earnings)
         stamp = datetime.now().strftime("%Y%m%d-%H%M")
         path = out / f"{r['symbol']}-{stamp}{'-dryrun' if args.dry_run else ''}.md"
         path.write_text(report_md(r, llm.usage.table()), encoding="utf-8")

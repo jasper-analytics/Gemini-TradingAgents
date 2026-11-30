@@ -96,11 +96,23 @@ def argon_debate(llm, sym, plan_txt, pack, dry_run=False):
         return {"stage": "Investment committee (one Argon call)", "status": "failed", "model": model, "command": "", "output": "", "stderr": str(e)[:600]}
 
 
-def run(llm, sym, out_dir, capital=10_000, dry_run=False, only=None, deep=False, fast=False, gex=None):
+def run(llm, sym, out_dir, capital=10_000, dry_run=False, only=None, deep=False, fast=False, gex=None, earnings=None):
     sym = sym.upper()
     stamp = datetime.now().strftime("%Y%m%d-%H%M")
-    m = data.metrics(data.daily_bars(sym))
+    bars = data.daily_bars(sym)
+    m = data.metrics(bars)
     mtxt = data.fmt_metrics(m)
+    # Volatility state and calendar: which side of the dealer positioning is active, and when the maps are least reliable
+    vix = None
+    if not dry_run:
+        try:
+            vix = [b[4] for b in data.vix_bars()]
+        except Exception:
+            vix = None
+    earn = ({"next": earnings, "last": None, "source": "--earnings"} if earnings else
+            data.next_earnings(sym) if not dry_run else None)
+    vol = data.vol_context(bars, vix, earn)
+    vtxt = data.fmt_vol_context(vol)
     # 0. Your GEX/VEX heatmap, read once into levels and checked in Python. Only a fresh, matching map is used.
     gmap, gstage = (None, None)
     if gex:
@@ -115,7 +127,7 @@ def run(llm, sym, out_dir, capital=10_000, dry_run=False, only=None, deep=False,
             sec = data.sec_facts(sym)
         except Exception as e:
             sec = f"SEC filings not loaded: {str(e)[:120]}"
-    ctx = mtxt + ("\n\n" + gtxt if gtxt else "") + ("\n\n" + sec if sec else "")   # what Neon and Carbon read
+    ctx = mtxt + "\n\n" + vtxt + ("\n\n" + gtxt if gtxt else "") + ("\n\n" + sec if sec else "")   # what Neon and Carbon read
     todo = only or ["brain", "vibe", "committee"] + (["aihf"] if stages.has_aihf_data() else [])
     st = []
     # 1. Neon is the brain and runs first: thesis + test plan
@@ -139,7 +151,7 @@ def run(llm, sym, out_dir, capital=10_000, dry_run=False, only=None, deep=False,
         com = f_com.result() if f_com else None
     if "vibe" in todo:
         st.append(vibe)
-    pack_md = data_pack(sym, mtxt + ("\n\n" + sec if sec else ""), vibe, out_dir, stamp, ptxt, gtxt)
+    pack_md = data_pack(sym, mtxt + "\n\n" + vtxt + ("\n\n" + sec if sec else ""), vibe, out_dir, stamp, ptxt, gtxt)
     if com:
         st.append(com)
     if fast and "committee" in todo:
@@ -198,7 +210,7 @@ def run(llm, sym, out_dir, capital=10_000, dry_run=False, only=None, deep=False,
                          strategy=verdict.get("strategy"))
     shadows = shadow_candidates(final, order, verdict, backtests, com_txt, m) if not dry_run else []
     return {"plan_txt": ptxt, "symbol": sym, "generated": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"), "metrics_txt": mtxt,
-            "metrics": {k: m.get(k) for k in ("last_close", "date", "atr14")}, "stages": st, "judge": verdict, "judge_engine": engine, "calc": calc,
+            "metrics": {k: m.get(k) for k in ("last_close", "date", "atr14")}, "vol": vol, "vol_txt": vtxt, "stages": st, "judge": verdict, "judge_engine": engine, "calc": calc,
             "rules": {"verdict": rv, "reasons": rreasons, "size_factor": factor},
             "laws": {"verdict": lv, "results": lres, "size_factor": lfactor, "numbers": lnums}, "final": final, "order": order,
             "options_map": gmap, "options_stage": gstage, "agents_file": str(agents_file) if agents_file else None,
@@ -274,6 +286,11 @@ Each section is cut at 6,000 characters; the complete text is in `{Path(r['agent
 ## Price metrics (Python)
 ```
 {r['metrics_txt']}
+```
+
+## Volatility and calendar (Python)
+```
+{r.get('vol_txt') or 'not computed'}
 ```
 
 ## Cost
