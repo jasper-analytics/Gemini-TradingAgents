@@ -12,10 +12,19 @@ AMZN_S1 = {"index": 1, "name": "Uptrend Pullback Mean-Reversion", "trades": 61, 
 AMZN_S2 = dict(AMZN_S1, index=2, name="SMA20 reclaim", signal_now="flat")
 
 
+VIBE_TXT = """Backtest results (engine files):
+Strategy 1: Uptrend Pullback Mean-Reversion  [s1]
+  CAGR +6.9% · Sharpe 0.42 · max drawdown -18.0% · total return +95.0%
+  signal on the last bar (2026-11-27): LONG, held since 2026-11-23 (4 bars)
+Strategy 2: SMA20 reclaim  [s2]
+  CAGR +4.1% · Sharpe 0.31 · max drawdown -21.0% · total return +50.0%
+  signal on the last bar (2026-11-27): flat, no position (flat since 2026-11-10)"""
+
+
 def _run(monkeypatch, verdict):
     _patch(monkeypatch, {})
     monkeypatch.setattr(stages, "vibe_trading", lambda sym, dry_run=False, deep=False, plan="", iters=None, names=(): {
-        "stage": "Vibe-Trading", "status": "ok", "model": "m", "command": "c", "output": "Sharpe 0.42 CAGR 0.069",
+        "stage": "Vibe-Trading", "status": "ok", "model": "m", "command": "c", "output": VIBE_TXT,
         "stderr": "", "backtests": [AMZN_S1, AMZN_S2]})
     return desk.run(FakeLLM(verdict), "TEST", _tmp(), capital=100_000)
 
@@ -88,3 +97,21 @@ def test_score_report_includes_shadows(tmp_path):
     out = score.report(tmp_path / "journal.csv", lambda s: bars)
     assert "No GO calls in the journal yet" in out and "Shadow trades (NO-GO runs; not taken): 2 recorded · 2 settled" in out
     assert "strategy" in out and "committee" in out and "+0.70" in out
+
+
+def test_backfill_matches_live_run(monkeypatch, tmp_path):
+    from pathlib import Path
+    from gemini_tradingagents import backfill
+    r = _run(monkeypatch, {"verdict": "GO", "decision": "long", "entry": 119.9, "stop": 119.5, "target": 130, "reasons": ["noise stop"]})
+    out = Path(r["agents_file"]).parent
+    stamp = Path(r["agents_file"]).name[len("TEST-"):-len("-agents.md")]
+    rep = out / f"TEST-{stamp}.md"
+    rep.write_text(desk.report_md(r, ""), encoding="utf-8")
+    got = backfill.parse(rep)
+    key = lambda xs: sorted((x["source"], x["side"], round(x["entry"], 2), round(x["stop"], 2)) for x in xs)
+    assert got["final"] == "NO-GO" and len(r["shadows"]) == 3 and key(got["shadows"]) == key(r["shadows"])
+    msg = backfill.backfill(out)
+    assert "3 trade(s) added" in msg
+    assert "already in shadow.csv" in backfill.backfill(out)                    # running it twice adds nothing
+    rows = list(csv.DictReader((out / "shadow.csv").open(encoding="utf-8")))
+    assert len(rows) == 3 and rows[0]["judge_reason"] == "noise stop"

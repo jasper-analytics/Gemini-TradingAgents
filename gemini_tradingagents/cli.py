@@ -5,6 +5,7 @@
   gemini-tradingagents AAPL --paper             print the Alpaca PAPER order from the latest AAPL verdict
   gemini-tradingagents AAPL --paper --send      send it to Alpaca PAPER (paper-api only)
   gemini-tradingagents audit strategy.py --report backtest.txt
+  gemini-tradingagents shadow-backfill        shadow trades for older NO-GO reports (no model calls)
   gemini-tradingagents doctor                   what is installed, which keys are set
   gemini-tradingagents models                   which model does which job
   gemini-tradingagents --dry-run AAPL           show every command, call nothing
@@ -77,7 +78,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(prog="gemini-tradingagents", description="Three proven trading repos, four Gemini 4 models, one verdict.")
     ap.add_argument("--dry-run", action="store_true", help="show every command, call nothing (no key needed)")
     ap.add_argument("--out", default="reports")
-    cmds = {"audit", "doctor", "models", "score"}
+    cmds = {"audit", "doctor", "models", "score", "shadow-backfill"}
     takes_value = {"--out", "--only", "--capital", "--report", "--gex", "--gex-note", "--gex-asof"}
     first = next((a for i, a in enumerate(argv) if not a.startswith("-") and (i == 0 or argv[i - 1] not in takes_value)), None)
     if first and first not in cmds:
@@ -151,7 +152,13 @@ def main(argv=None):
     sub.add_parser("doctor")
     sub.add_parser("models")
     sub.add_parser("score", help="hit rate, Brier score and calibration of past GO calls in reports/journal.csv")
+    b = sub.add_parser("shadow-backfill", help="add shadow trades for NO-GO reports made before shadow scoring (no model calls)")
+    b.add_argument("files", nargs="*", help="report .md files (default: every report in --out)")
     args = ap.parse_args(argv)
+    if args.cmd == "shadow-backfill":
+        from .backfill import backfill
+        print(backfill(args.out, args.files))
+        return 0
     if args.cmd == "score":
         from . import data, score
         print(score.report(Path(args.out) / "journal.csv", data.daily_bars))

@@ -228,6 +228,8 @@ Any miss is NO-GO. Each backtest block also says whether that strategy's signal 
 
 Each is settled the same way: entry at the last close, stop `GD_SHADOW_STOP_ATR` (2) x ATR14 away (filled at the open if a bar gaps through it), otherwise exit at the close after `GD_SHADOW_DAYS` (20) trading days. A rerun of the same symbol, source and side on the same day counts once. `gemini-tradingagents score` adds a table per source (live strategy, committee, blocked judge trade): settled count, hit rate, average result in R, and the same with your GEX map. An average R above 0 means those NO-GOs gave up profitable trades.
 
+For NO-GO reports made before shadow scoring, `gemini-tradingagents shadow-backfill` adds their shadow trades from the files each run left in `reports/` (report, `-agents.md`, `-datapack.json`). It makes no model calls and skips runs already in `shadow.csv`.
+
 ## See it on TradingView
 
 Every run also writes `reports/<TICKER>_<time>.pine`, a Pine Script v6 indicator with that run's entry, stop, Target 1, Target 2, verdict and panel filled in:
