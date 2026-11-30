@@ -217,13 +217,28 @@ def backtest_summary(run_dir, names=()):
     """One labelled block per backtest Vibe ran (run_dir/**/artifacts/metrics.csv), with its walk-forward result from
     validation.json. Written by Python from the engine's files, so the judge gets every strategy's numbers even when
     Vibe's own answer is empty or redacted."""
+    blocks, _ = _backtests(run_dir, names)
+    if not blocks:
+        return ""
+    return ("BACKTEST RESULTS (read by Python from Vibe-Trading's engine files). The rules are fixed: no parameter was "
+            "fitted to this data, so there is no training period, and each walk-forward window tests the same rules on "
+            "its own dates. The caveats: the rules were written today by a language model that may remember this price "
+            "history, and there is no separate hold-out period after the rules were written.\n" + "\n".join(blocks))
+
+
+def backtest_records(run_dir, names=()):
+    """The same backtests as numbers, for the trailing-stop evidence gate in rules.py and laws.py."""
+    return _backtests(run_dir, names)[1]
+
+
+def _backtests(run_dir, names=()):
     import csv
     root = Path(run_dir or "")
     files = sorted(p for p in root.rglob("metrics.csv") if p.parent.name == "artifacts") if root.is_dir() else []
     # Vibe also copies the last backtest's artifacts into the run root: skip a file whose numbers repeat another's,
     # and never give an unnumbered folder a strategy's name
     files.sort(key=lambda f: (f.parent.parent == root, str(f)))
-    blocks, seen = [], set()
+    blocks, records, seen = [], [], set()
     for n, mf in enumerate(files):
         try:
             row = next(csv.DictReader(mf.read_text(encoding="utf-8", errors="ignore").splitlines()))
@@ -280,12 +295,25 @@ def backtest_summary(run_dir, names=()):
         else:
             lines.append("  walk-forward: not reported")
         blocks.append("\n".join(lines))
-    if not blocks:
-        return ""
-    return ("BACKTEST RESULTS (read by Python from Vibe-Trading's engine files). The rules are fixed: no parameter was "
-            "fitted to this data, so there is no training period, and each walk-forward window tests the same rules on "
-            "its own dates. The caveats: the rules were written today by a language model that may remember this price "
-            "history, and there is no separate hold-out period after the rules were written.\n" + "\n".join(blocks))
+        if numbered:
+            wfd = wf if isinstance(wf, dict) else {}
+            records.append({"index": idx + 1, "name": label, "dir": sub_,
+                            "trades": _f(row.get("trade_count")), "win_rate": _f(row.get("win_rate")),
+                            "profit_factor": _f(row.get("profit_factor")), "profit_loss_ratio": _f(row.get("profit_loss_ratio")),
+                            "sharpe": _f(row.get("sharpe")), "cagr": _f(row.get("annual_return")),
+                            "max_drawdown": _f(row.get("max_drawdown")),
+                            "wf_profitable": _f(wfd.get("profitable_windows")), "wf_windows": _f(wfd.get("n_windows")),
+                            "bh_sharpe": (eq or {}).get("bh_sharpe"), "bh_max_drawdown": (eq or {}).get("bh_mdd")})
+    return blocks, records
+
+
+def _vibe_run_dir(stdout):
+    for line in reversed((stdout or "").strip().splitlines()):
+        try:
+            return json.loads(line).get("run_dir")
+        except (json.JSONDecodeError, AttributeError):
+            continue
+    return None
 
 
 def _vibe_answer(stdout, since, names=()):
@@ -367,6 +395,8 @@ def vibe_trading(sym, dry_run=False, deep=False, plan="(no plan: test a 20/50 SM
     r = _run("Vibe-Trading", cmd, env, dry_run)
     r["model"] = model_for("collector")
     if not dry_run:
+        run_dir = _vibe_run_dir(r["output"])
+        r["backtests"] = backtest_records(run_dir, names) if run_dir else []
         r["output"] = (_vibe_answer(r["output"], since, names) or r["output"])[-KEEP:]
         r["usage"] = vibe_usage(since)
         if r["status"] == "ok" and not has_metrics(r["output"]):

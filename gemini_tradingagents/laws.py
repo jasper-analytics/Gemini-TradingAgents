@@ -40,6 +40,7 @@ LAWS = [
     ("embargo", "Purged walk-forward with an embargo", "kaggle-jane-street solutions (idea); Jane Street blog, Flex Model"),
     ("liquidity", "Stay small against daily volume", "paraphrased from Agustin Lebron, The Laws of Trading, 2019 (ex-Jane Street)"),
     ("tail", "Survive a gap through the stop", "paraphrased from Agustin Lebron, The Laws of Trading, 2019 (ex-Jane Street)"),
+    ("wall", "Size down into a gamma wall (trailing-stop trades)", "repo idea (dealer positioning from your GEX map)"),
 ]
 
 
@@ -63,6 +64,8 @@ def mandate():
         "min_resolved": f("GD_MIN_RESOLVED", 20.0),        # resolved calls before the judge's p is corrected
         "cooloff_losses": f("GD_COOLOFF_LOSSES", 3.0),
         "cooloff_hours": f("GD_COOLOFF_HOURS", 24.0),
+        "wall_r": f("GD_GEX_WALL_R", 1.0),                 # trailing trades: a positive-GEX wall within this many R
+        "wall_cut": f("GD_GEX_WALL_CUT", 0.5),             # ... in the trade's direction cuts the size to this
     }
 
 
@@ -119,7 +122,8 @@ def dollar_volume(symbol, m):
     return v if symbol.upper().endswith("-USD") else v * last
 
 
-def check(v, calc, m, capital, symbol="", today=None, committee_text=None, plan_direction=None, backtest_text="", history=None):
+def check(v, calc, m, capital, symbol="", today=None, committee_text=None, plan_direction=None, backtest_text="", history=None,
+          backtests=None, options=None):
     """v: the judge's verdict (with target_1 / target_2), calc: sizing() output, m: data.metrics().
     committee_text: the Argon committee's output (None = committee not run). plan_direction: Neon's direction.
     backtest_text: Hydrogen's output. history: score.history() of earlier calls (None = no record yet).
@@ -143,10 +147,20 @@ def check(v, calc, m, capital, symbol="", today=None, committee_text=None, plan_
 
     e, s, t1, t2 = (_num(v.get(x)) for x in ("entry", "stop", "target_1", "target_2"))
     atr, last = _num(m.get("atr14")), _num(m.get("last_close"))
+    trailing = v.get("exit_mode") == "trailing"
+    rec = None
+    if trailing:
+        n_ = _num(v.get("strategy"))
+        rec = next((b for b in backtests or [] if n_ is not None and b.get("index") == int(n_)), None)
 
     # 1. data: fail closed
     problems = []
-    if None in (e, s, t1, t2):
+    if trailing:
+        if None in (e, s) or not (_num(v.get("trail_atr")) or 0) > 0:
+            problems.append("entry, initial stop or trailing distance missing")
+        if not rec or rec.get("win_rate") is None or rec.get("profit_loss_ratio") is None:
+            problems.append("no backtest win rate / win-loss ratio for the trailing strategy")
+    elif None in (e, s, t1, t2):
         problems.append("entry, stop or targets missing")
     if atr is None or atr <= 0 or last is None:
         problems.append("ATR14 or last close missing")
@@ -224,20 +238,33 @@ def check(v, calc, m, capital, symbol="", today=None, committee_text=None, plan_
         p_cal = min(p_cal, p_raw)  # the record may only lower the judge's probability
     else:
         res("score", "pass", f"{n_res} resolved calls (correction starts at {k['min_resolved']:.0f})")
-    p = max(0.0, p_cal - k["p_margin"])
-    # half the position exits at T1 (1R), half at T2: average win in R
-    win_r = 0.5 * abs(t1 - e) / R + 0.5 * abs(t2 - e) / R
-    ev_r = p * win_r - (1 - p) * 1.0 - cost_r
-    nums.update(p_win=p_raw, p_used=p, avg_win_r=win_r, cost_r=cost_r, ev_r=ev_r)
-    res("ev", "pass" if ev_r > 0 else "fail",
-        f"EV {ev_r:+.2f}R = {p:.2f} x {win_r:.2f}R - {1 - p:.2f} x 1R - costs {cost_r:.2f}R (judge p {p_raw:.2f}, used {p:.2f})")
+    if trailing:
+        # no fixed target: the strategy's backtest (net of its 10 bps per side) gives the odds. Win and loss sizes are in
+        # units of the average loss; the humility margin comes off the backtest's win rate as well as the judge's p.
+        p_bt = rec["win_rate"]
+        p = max(0.0, min(p_cal, p_bt) - k["p_margin"])
+        win_r, cost_r = rec["profit_loss_ratio"], 0.0
+        ev_r = p * win_r - (1 - p)
+        nums.update(p_win=p_raw, p_backtest=p_bt, p_used=p, avg_win_r=win_r, cost_r=cost_r, ev_r=ev_r)
+        res("ev", "pass" if ev_r > 0 else "fail",
+            f"EV {ev_r:+.2f} average losses per trade = {p:.2f} x {win_r:.2f} - {1 - p:.2f} (strategy {rec['index']} backtest: "
+            f"win rate {p_bt:.2f}, win/loss {win_r:.2f}, costs included; judge p {p_raw:.2f}; used {p:.2f})")
+        res("value", "pass", "no fixed target (trailing stop): the backtest's expectancy in the EV law replaces the fair-value test")
+    else:
+        p = max(0.0, p_cal - k["p_margin"])
+        # half the position exits at T1 (1R), half at T2: average win in R
+        win_r = 0.5 * abs(t1 - e) / R + 0.5 * abs(t2 - e) / R
+        ev_r = p * win_r - (1 - p) * 1.0 - cost_r
+        nums.update(p_win=p_raw, p_used=p, avg_win_r=win_r, cost_r=cost_r, ev_r=ev_r)
+        res("ev", "pass" if ev_r > 0 else "fail",
+            f"EV {ev_r:+.2f}R = {p:.2f} x {win_r:.2f}R - {1 - p:.2f} x 1R - costs {cost_r:.2f}R (judge p {p_raw:.2f}, used {p:.2f})")
 
-    # never pay above value: the entry must be no worse than p*T1 + (1-p)*stop
-    value = p * t1 + (1 - p) * s
-    nums["fair_value"] = value
-    bad = e > value if sg > 0 else e < value
-    res("value", "fail" if bad else "pass",
-        f"fair value {value:,.2f} = {p:.2f} x T1 + {1 - p:.2f} x stop; entry {e:,.2f} {'pays above it' if bad else 'is within it'}")
+        # never pay above value: the entry must be no worse than p*T1 + (1-p)*stop
+        value = p * t1 + (1 - p) * s
+        nums["fair_value"] = value
+        bad = e > value if sg > 0 else e < value
+        res("value", "fail" if bad else "pass",
+            f"fair value {value:,.2f} = {p:.2f} x T1 + {1 - p:.2f} x stop; entry {e:,.2f} {'pays above it' if bad else 'is within it'}")
 
     # 7. quarter Kelly, capped by the 1% rule
     net_b = max(win_r - cost_r, 1e-9)
@@ -301,6 +328,26 @@ def check(v, calc, m, capital, symbol="", today=None, committee_text=None, plan_
     else:
         res("embargo", "pass", f"embargo {emb:.0f} bars >= {need:.0f} (max of lookback and horizon)")
 
+    # trailing trades: a large positive-GEX strike in the trade's direction, expiring within 6 weeks, within 1R of entry
+    if trailing:
+        hz = ((options or {}).get("buckets") or {}).get("horizon", {}).get("GEX") if (options or {}).get("use") else None
+        wall = (hz or {}).get("pos_above" if sg > 0 else "pos_below")
+        if not hz:
+            res("wall", "pass", "no usable GEX map within 6 weeks: nothing to check")
+        elif not wall:
+            res("wall", "pass", f"no positive-GEX strike {'above' if sg > 0 else 'below'} entry within 6 weeks")
+        else:
+            dist_r = sg * (wall[0] - e) / R
+            nums["wall_r"] = dist_r
+            if 0 <= dist_r <= k["wall_r"]:
+                factor = min(factor, k["wall_cut"])
+                res("wall", "cut", f"positive-GEX wall at {wall[0]:g} ({wall[1] / 1000:+,.2f}M, expiring within 6 weeks) is "
+                                   f"{dist_r:.2f}R from entry (<= {k['wall_r']:g}R): size x{k['wall_cut']:.2f}")
+            else:
+                res("wall", "pass", f"nearest large positive-GEX wall in the trade's direction is {wall[0]:g}, {dist_r:.2f}R away")
+    else:
+        res("wall", "pass", "applies to trailing-stop trades; fixed-target trades meet walls through reward:risk")
+
     qty = (calc or {}).get("quantity", 0) * factor
     # 9. liquidity
     dv = dollar_volume(symbol, m)
@@ -338,24 +385,32 @@ def combine(a, b):
     return a if ORDER.get(a, 0) <= ORDER.get(b, 0) else b
 
 
+JOURNAL_COLUMNS = ["time_utc", "symbol", "final", "judge", "rules", "laws", "decision", "entry", "stop", "target_1",
+                   "target_2", "p_win", "ev_r", "qty", "laws_not_passed", "gex_map", "exit_mode", "trail", "max_hold_days"]
+
+
 def journal(path, r):
-    """Audit log: one line per run with the verdicts, the laws that bit and the judge's probability."""
+    """Audit log: one line per run with the verdicts, the laws that bit and the judge's probability.
+    An existing journal keeps its own columns (older journals simply lack the newer ones)."""
     p = Path(path)
     new = not p.exists()
-    # gex_map column: "used", "not used" or "" (no map). Older journals without the column keep their old layout.
-    has_gex_col = new or "gex_map" in p.read_text(encoding="utf-8").split("\n", 1)[0]
+    cols = JOURNAL_COLUMNS if new else next(csv.reader(p.open(encoding="utf-8")), JOURNAL_COLUMNS)
     gm = r.get("options_map")
-    gex = "" if r.get("options_stage") is None else ("used" if gm and gm.get("use") else "not used")
     lw = r.get("laws") or {}
     j = r.get("judge") or {}
+    o = r.get("order") or {}
+    n = lw.get("numbers", {})
+    row = {"time_utc": r.get("generated"), "symbol": r.get("symbol"), "final": r.get("final"), "judge": j.get("verdict"),
+           "rules": (r.get("rules") or {}).get("verdict"), "laws": lw.get("verdict"), "decision": j.get("decision"),
+           "entry": j.get("entry"), "stop": j.get("stop"), "target_1": j.get("target_1"), "target_2": j.get("target_2"),
+           "p_win": j.get("p_win"), "ev_r": f"{n['ev_r']:.3f}" if "ev_r" in n else "", "qty": o.get("qty", 0),
+           "laws_not_passed": "; ".join(f"{x['law']}={x['status']}" for x in lw.get("results", []) if x["status"] != "pass"),
+           # gex_map: "used", "not used" or "" (no map)
+           "gex_map": "" if r.get("options_stage") is None else ("used" if gm and gm.get("use") else "not used"),
+           "exit_mode": j.get("exit_mode") or "target", "trail": o.get("trail_amount", ""),
+           "max_hold_days": j.get("max_hold_days") if j.get("exit_mode") == "trailing" else ""}
     with p.open("a", newline="", encoding="utf-8") as f:
-        w = csv.writer(f)
+        w = csv.DictWriter(f, fieldnames=cols, extrasaction="ignore")
         if new:
-            w.writerow(["time_utc", "symbol", "final", "judge", "rules", "laws", "decision", "entry", "stop", "target_1", "target_2",
-                        "p_win", "ev_r", "qty", "laws_not_passed", "gex_map"])
-        n = lw.get("numbers", {})
-        w.writerow([r.get("generated"), r.get("symbol"), r.get("final"), j.get("verdict"), (r.get("rules") or {}).get("verdict"),
-                    lw.get("verdict"), j.get("decision"), j.get("entry"), j.get("stop"), j.get("target_1"), j.get("target_2"),
-                    j.get("p_win"), f"{n['ev_r']:.3f}" if "ev_r" in n else "", (r.get("order") or {}).get("qty", 0),
-                    "; ".join(f"{x['law']}={x['status']}" for x in lw.get("results", []) if x["status"] != "pass")]
-                   + ([gex] if has_gex_col else []))
+            w.writeheader()
+        w.writerow({k: ("" if row.get(k) is None else row.get(k)) for k in cols})

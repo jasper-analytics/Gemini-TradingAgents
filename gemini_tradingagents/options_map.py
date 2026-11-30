@@ -176,6 +176,30 @@ def derive(cells, spot):
     return out
 
 
+BUCKETS = (("up to 2 weeks", 0, 14), ("2 to 6 weeks", 15, 42), ("over 6 weeks", 43, 10_000))
+HORIZON_DAYS = 42   # the desk's 2-6 week horizon
+
+
+def _days(expiry, session):
+    try:
+        return (date.fromisoformat(str(expiry)[:10]) - session).days
+    except ValueError:
+        return None
+
+
+def bucketed(cells, spot, session):
+    """derive() per expiry bucket, plus 'horizon' = every expiry within 6 weeks of the map's session."""
+    out = {}
+    for label, lo, hi in BUCKETS:
+        sub_ = [c for c in cells if (d := _days(c.get("expiry"), session)) is not None and lo <= d <= hi]
+        if sub_:
+            out[label] = derive(sub_, spot)
+    hz = [c for c in cells if (d := _days(c.get("expiry"), session)) is not None and d <= HORIZON_DAYS]
+    if hz:
+        out["horizon"] = derive(hz, spot)
+    return out
+
+
 def check(read, sym, last_close, as_of_flag=None, mtimes=(), now=None, last_bar_date=None):
     """Python checks on the model's read. Returns the cleaned read with `use`, `as_of`, `computed`, `warnings`."""
     now = now or datetime.now(timezone.utc)
@@ -262,8 +286,9 @@ def check(read, sym, last_close, as_of_flag=None, mtimes=(), now=None, last_bar_
             warn.append(f"{m['kind']} map: no timestamp read from the image; pass --gex-asof")
     if r.get("read_confidence") == "low":
         warn.append("read confidence is low: check the levels in this report against your heatmap")
+    buckets = bucketed(r.get("cells") or [], last_close, session) if last_close else {}
     r.update(use=use, as_of=t.isoformat(timespec="minutes"), as_of_source=src, session=str(session), warnings=warn,
-             age_hours=round(age_h, 1), computed=computed, last_close=last_close)
+             age_hours=round(age_h, 1), computed=computed, last_close=last_close, buckets=buckets)
     return r
 
 
@@ -298,9 +323,18 @@ def as_text(r, spot=None):
              f"confidence {r.get('read_confidence')})",
              f"Gamma regime near spot: {r.get('gamma_regime')}"]
     comp = r.get("computed") or {}
+    bk = {k: v for k, v in (r.get("buckets") or {}).items() if k != "horizon"}
+    kv = lambda x: "n/a" if not x else f"{x[0]:g} ({_k(x[1])})"
     for kind in KINDS:
         if kind in comp:
             lines.append(_computed_text(kind, comp[kind], spot))
+            if len(bk) > 1:
+                lines.append(f"  {kind} by time to expiry (the desk trades over 2-6 weeks):")
+                for label, _, _ in BUCKETS:
+                    c = (bk.get(label) or {}).get(kind)
+                    if c:
+                        lines.append(f"    {label}: near spot {_k(c['near_spot_k'])} · largest + above {kv(c['pos_above'])}, "
+                                     f"below {kv(c['pos_below'])} · largest - above {kv(c['neg_above'])}, below {kv(c['neg_below'])}")
     if not comp:   # eyeballed read only
         lines += [f"Zero-gamma flip {num(r.get('zero_gamma'))} · call wall {num(r.get('call_wall'))} · put wall {num(r.get('put_wall'))}",
                   f"Largest +GEX strikes: {lv(r.get('largest_positive_gex'))}", f"Largest -GEX strikes: {lv(r.get('largest_negative_gex'))}",

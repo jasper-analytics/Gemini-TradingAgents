@@ -24,6 +24,9 @@ def add_targets(v, fallback_rr=2.5):
         return v
     if v.get("decision") not in ("long", "short") or e == s:
         return v
+    if v.get("exit_mode") == "trailing":   # no fixed target: the trailing stop decides the exit
+        v["target_1"] = v["target_2"] = v["target"] = None
+        return v
     sg, r = (1 if v["decision"] == "long" else -1), abs(e - s)
     try:
         t2 = float(v["target"])
@@ -36,16 +39,22 @@ def add_targets(v, fallback_rr=2.5):
 def sizing(plan, m, capital):
     """Position size and reward:risk computed in Python from the judge's levels."""
     try:
-        e, s, t = float(plan["entry"]), float(plan["stop"]), float(plan["target"])
+        e, s = float(plan["entry"]), float(plan["stop"])
     except (KeyError, TypeError, ValueError):
         return {}
+    try:
+        t = float(plan["target"])
+    except (KeyError, TypeError, ValueError):
+        if plan.get("exit_mode") != "trailing":
+            return {}
+        t = None
     risk_usd = capital * rules.mandate()["max_risk_pct"] / 100
     per_unit = abs(e - s)
     if not per_unit:
         return {}
     qty = risk_usd / per_unit
     return {"risk_usd": risk_usd, "risk_per_unit": per_unit, "quantity": qty, "position_usd": qty * e,
-            "position_pct_capital": qty * e / capital * 100, "reward_risk": abs(t - e) / per_unit,
+            "position_pct_capital": qty * e / capital * 100, "reward_risk": abs(t - e) / per_unit if t is not None else None,
             "stop_in_atr": per_unit / m["atr14"] if m.get("atr14") else None, "entry_vs_last_pct": (e / m["last_close"] - 1) * 100}
 
 
@@ -146,7 +155,8 @@ def run(llm, sym, out_dir, capital=10_000, dry_run=False, only=None, deep=False,
     verdict = {k: x for k, x in verdict.items() if k in JUDGE_SCHEMA["properties"]}
     verdict = add_targets(verdict)
     calc = sizing(verdict, m, capital)
-    rv, rreasons, factor = rules.check(verdict, calc, capital)
+    backtests = vibe.get("backtests") or []
+    rv, rreasons, factor = rules.check(verdict, calc, capital, backtests=backtests)
     if calc and factor < 1:
         for k in ("quantity", "position_usd", "position_pct_capital"):
             calc[k] *= factor
@@ -160,7 +170,8 @@ def run(llm, sym, out_dir, capital=10_000, dry_run=False, only=None, deep=False,
     except Exception:
         hist = None
     lv, lres, lfactor, lnums = laws.check(verdict, calc, m, capital, sym, committee_text=com_txt,
-                                          plan_direction=plan.get("direction"), backtest_text=vibe.get("output", ""), history=hist)
+                                          plan_direction=plan.get("direction"), backtest_text=vibe.get("output", ""), history=hist,
+                                          backtests=backtests, options=gmap)
     if calc and lfactor < 1:
         for k in ("quantity", "position_usd", "position_pct_capital"):
             calc[k] *= lfactor
@@ -178,8 +189,13 @@ def run(llm, sym, out_dir, capital=10_000, dry_run=False, only=None, deep=False,
     order = None
     if final in ("GO", "GO SMALLER") and calc:
         order = {"symbol": sym, "side": "buy" if verdict["decision"] == "long" else "sell", "qty": round(calc["quantity"], 6),
-                 "entry": float(verdict["entry"]), "stop": float(verdict["stop"]), "target_1": verdict["target_1"], "target_2": verdict["target_2"],
-                 "target": verdict["target_2"], "verdict": final}
+                 "entry": float(verdict["entry"]), "stop": float(verdict["stop"]), "target_1": verdict.get("target_1"),
+                 "target_2": verdict.get("target_2"), "target": verdict.get("target_2"), "verdict": final,
+                 "exit_mode": verdict.get("exit_mode") or "target"}
+        if order["exit_mode"] == "trailing":
+            ta = float(verdict.get("trail_atr") or 0)
+            order.update(trail_atr=ta, trail_amount=round(ta * m["atr14"], 2), max_hold_days=verdict.get("max_hold_days"),
+                         strategy=verdict.get("strategy"))
     return {"plan_txt": ptxt, "symbol": sym, "generated": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"), "metrics_txt": mtxt,
             "stages": st, "judge": verdict, "judge_engine": engine, "calc": calc,
             "rules": {"verdict": rv, "reasons": rreasons, "size_factor": factor},
@@ -222,7 +238,7 @@ Hard rules (Python): **{r['rules']['verdict']}**
 Trading laws (Python): **{(r.get('laws') or {}).get('verdict', 'n/a')}**
 {laws_table(r)}
 
-Judge ({model_for('judge')}, {r['judge_engine']}): **{j.get('verdict', 'n/a')}**, {j.get('decision', 'n/a')} · entry {j.get('entry')} · stop {j.get('stop')} · Target 1 {j.get('target_1')} · Target 2 {j.get('target_2')}
+Judge ({model_for('judge')}, {r['judge_engine']}): **{j.get('verdict', 'n/a')}**, {j.get('decision', 'n/a')} · entry {j.get('entry')} · stop {j.get('stop')} · {exit_text(j)}
 {b(j.get('reasons'))}
 
 Where the systems disagree:
@@ -260,6 +276,14 @@ Direct Gemini calls by gemini-tradingagents:
 
 List prices per 1M tokens (input/output) used here: {price_note()}. Cached input is billed lower by Google, so real cost is at or below these numbers.
 """
+
+
+def exit_text(j):
+    if j.get("exit_mode") == "trailing":
+        hold = f", time stop {j.get('max_hold_days'):g} days" if isinstance(j.get("max_hold_days"), (int, float)) else ""
+        return (f"exit: trailing stop {j.get('trail_atr')} x ATR14 from the highest close (strategy {j.get('strategy')}{hold}), "
+                "no fixed target")
+    return f"Target 1 {j.get('target_1')} · Target 2 {j.get('target_2')}"
 
 
 def options_section(r):

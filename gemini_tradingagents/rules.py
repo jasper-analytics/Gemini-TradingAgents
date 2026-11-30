@@ -20,10 +20,42 @@ def mandate():
         "max_entry_gap_pct": f("GD_MAX_ENTRY_GAP_PCT", 3.0),  # entry no further than this from last close
         "max_daily_loss_pct": f("GD_MAX_DAILY_LOSS_PCT", 2.0),
         "kill_switch_file": os.environ.get("GD_KILL_SWITCH", "KILL"),
+        # trailing-stop trades: the strategy's backtest replaces reward:risk (costs are already in the backtest)
+        "trail_min_trades": f("GD_TRAIL_MIN_TRADES", 30),
+        "trail_min_window_share": f("GD_TRAIL_MIN_WINDOW_SHARE", 2 / 3),
+        "trail_min_profit_factor": f("GD_TRAIL_MIN_PROFIT_FACTOR", 1.3),
+        "trail_min_sharpe": f("GD_TRAIL_MIN_SHARPE", 0.5),
     }
 
 
-def check(plan, calc, capital, day_pnl_pct=0.0):
+def trailing_evidence(plan, backtests, m=None):
+    """Reasons the trailing trade's strategy fails the evidence bar ([] = passes), and the record used."""
+    m = m or mandate()
+    try:
+        n = int(float(plan.get("strategy")))
+    except (TypeError, ValueError):
+        return ["trailing exit needs the number of the backtested strategy it follows"], None
+    rec = next((b for b in backtests or [] if b.get("index") == n), None)
+    if not rec:
+        return [f"strategy {n} has no backtest in this run"], None
+    out = []
+    g = lambda k: rec.get(k)
+    if (g("trades") or 0) < m["trail_min_trades"]:
+        out.append(f"strategy {n}: {g('trades') or 0:.0f} trades < {m['trail_min_trades']:.0f}")
+    if not g("wf_windows") or (g("wf_profitable") or 0) / g("wf_windows") < m["trail_min_window_share"] - 1e-9:
+        out.append(f"strategy {n}: {g('wf_profitable') or 0:.0f}/{g('wf_windows') or 0:.0f} walk-forward windows profitable "
+                   f"< {m['trail_min_window_share']:.0%}")
+    if (g("profit_factor") or 0) < m["trail_min_profit_factor"]:
+        out.append(f"strategy {n}: profit factor {g('profit_factor') or 0:.2f} < {m['trail_min_profit_factor']}")
+    if (g("sharpe") or 0) < m["trail_min_sharpe"]:
+        out.append(f"strategy {n}: Sharpe {g('sharpe') or 0:.2f} < {m['trail_min_sharpe']}")
+    p, b = g("win_rate"), g("profit_loss_ratio")
+    if p is None or b is None or p * b - (1 - p) <= 0:
+        out.append(f"strategy {n}: expectancy per trade not positive (win rate {p}, win/loss ratio {b})")
+    return out, rec
+
+
+def check(plan, calc, capital, day_pnl_pct=0.0, backtests=None):
     """Returns (verdict, reasons, size_factor). size_factor < 1 means 'cut the position to this fraction'."""
     m = mandate()
     reasons, verdict, factor = [], "GO", 1.0
@@ -35,14 +67,34 @@ def check(plan, calc, capital, day_pnl_pct=0.0):
         return "NO-GO", ["strategist chose no trade"], 0.0
     if not calc:
         return "NO-GO", ["plan has no complete entry/stop/target, so risk cannot be computed"], 0.0
-    e, s, t = float(plan["entry"]), float(plan["stop"]), float(plan["target"])
-    side_ok = (s < e < t) if plan["decision"] == "long" else (t < e < s)
-    if not side_ok:
-        return "NO-GO", [f"levels do not fit a {plan['decision']}: entry {e}, stop {s}, target {t}"], 0.0
-    rr = calc.get("reward_risk") or 0
-    if rr < m["min_reward_risk"]:
-        verdict = "NO-GO"
-        reasons.append(f"reward:risk {rr:.2f} < minimum {m['min_reward_risk']}")
+    trailing = plan.get("exit_mode") == "trailing"
+    e, s = float(plan["entry"]), float(plan["stop"])
+    if trailing:
+        if not ((s < e) if plan["decision"] == "long" else (e < s)):
+            return "NO-GO", [f"levels do not fit a {plan['decision']}: entry {e}, initial stop {s}"], 0.0
+        try:
+            ta = float(plan.get("trail_atr"))
+        except (TypeError, ValueError):
+            ta = 0.0
+        if ta <= 0:
+            return "NO-GO", ["trailing exit without a trailing distance (trail_atr)"], 0.0
+        gaps, rec = trailing_evidence(plan, backtests, m)
+        if gaps:
+            verdict = "NO-GO"
+            reasons += [f"trailing evidence: {x}" for x in gaps]
+        else:
+            reasons.append(f"trailing evidence passes: strategy {rec['index']} ({rec['name']}): {rec['trades']:.0f} trades, "
+                           f"{rec['wf_profitable']:.0f}/{rec['wf_windows']:.0f} windows, profit factor {rec['profit_factor']:.2f}, "
+                           f"Sharpe {rec['sharpe']:.2f}")
+    else:
+        t = float(plan["target"])
+        side_ok = (s < e < t) if plan["decision"] == "long" else (t < e < s)
+        if not side_ok:
+            return "NO-GO", [f"levels do not fit a {plan['decision']}: entry {e}, stop {s}, target {t}"], 0.0
+        rr = calc.get("reward_risk") or 0
+        if rr < m["min_reward_risk"]:
+            verdict = "NO-GO"
+            reasons.append(f"reward:risk {rr:.2f} < minimum {m['min_reward_risk']}")
     st = calc.get("stop_in_atr")
     if st is not None and st < m["min_stop_atr"]:
         verdict = "NO-GO"
@@ -56,7 +108,7 @@ def check(plan, calc, capital, day_pnl_pct=0.0):
         if verdict == "GO":
             verdict = "GO SMALLER"
         reasons.append(f"position {pos:.1f}% of capital > cap {m['max_position_pct']}%: cut to {factor:.0%} of size")
-    if not reasons:
+    if not reasons or all(x.startswith("trailing evidence passes") for x in reasons):
         reasons.append("all hard rules pass")
     return verdict, reasons, factor
 

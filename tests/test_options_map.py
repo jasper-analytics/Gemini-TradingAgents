@@ -92,7 +92,9 @@ def test_map_reaches_brain_and_judge(monkeypatch, tmp_path):
     md = desk.report_md(r, llm.usage.table())
     assert "## Your GEX/VEX input" in md and "ok (used)" in md
     journal(os.path.join(out, "journal.csv"), r)
-    assert open(os.path.join(out, "journal.csv"), encoding="utf-8").read().splitlines()[1].endswith(",used")
+    import csv
+    rows = list(csv.DictReader(open(os.path.join(out, "journal.csv"), encoding="utf-8")))
+    assert rows[0]["gex_map"] == "used" and rows[0]["exit_mode"] == "target"
 
 
 def test_stale_screenshot_never_reaches_judge(monkeypatch, tmp_path):

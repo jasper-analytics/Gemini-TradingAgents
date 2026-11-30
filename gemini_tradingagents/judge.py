@@ -22,7 +22,10 @@ SCHEMA = {"type": "OBJECT", "properties": {
     "confidence": {"type": "STRING", "enum": ["low", "medium", "high"]},
     "oos_end": {"type": "STRING", "nullable": True}, "backtest_recent_return": {"type": "NUMBER", "nullable": True},
     "backtest_older_return": {"type": "NUMBER", "nullable": True}, "embargo_bars": {"type": "NUMBER", "nullable": True},
-    "max_lookback_bars": {"type": "NUMBER", "nullable": True}, "horizon_bars": {"type": "NUMBER", "nullable": True}},
+    "max_lookback_bars": {"type": "NUMBER", "nullable": True}, "horizon_bars": {"type": "NUMBER", "nullable": True},
+    "exit_mode": {"type": "STRING", "enum": ["target", "trailing"]},
+    "strategy": {"type": "NUMBER", "nullable": True}, "trail_atr": {"type": "NUMBER", "nullable": True},
+    "max_hold_days": {"type": "NUMBER", "nullable": True}},
     "required": ["verdict", "decision", "reasons", "p_win", "thesis", "edge", "other_side", "invalidation", "unpaid_risks"]}
 
 INSTRUCTION = """You are the risk manager and final judge of a trading research desk. Several systems studied the same
@@ -64,8 +67,16 @@ Trading laws (checked again in Python after you; a missing field means NO-GO):
   horizon ends says little about the later part of the trade, so say so when it matters. If it conflicts with the
   price data or the backtest, list that in `conflicts`. If it carries warnings or low read confidence, rely on it
   less. Cite it as "GEX map" or "VEX map" in `reasons`. Ignore it if absent.
+- Exit mode. "target" (the default): entry, stop and a target, and Python checks reward:risk. "trailing": only for a
+  trend strategy from BACKTEST RESULTS whose own exit is a trailing stop or a signal. Give entry, the initial stop,
+  trail_atr (the trailing distance in ATR14 from the highest close since entry, as in that strategy's rules),
+  max_hold_days (its time stop, or null) and strategy (its number in BACKTEST RESULTS), and leave target null. Python
+  then judges the trade on that strategy's backtest instead of reward:risk (30+ trades, 2 of 3 walk-forward windows
+  profitable, profit factor 1.3+, Sharpe 0.5+, positive expectancy) and halves the size if a large positive-GEX strike
+  in the trade's direction, expiring within 6 weeks, lies within 1R of entry. Use the backtest's win rate as p_win.
+  Never pick "trailing" just to get round reward:risk: the strategy must really exit that way.
 - Limits are frozen: you may not propose changing risk limits or disabling the kill switch.
-Return JSON: verdict, decision, entry, stop, target, p_win, thesis, edge, other_side, invalidation, paid_risks,
+Return JSON: verdict, decision, exit_mode, entry, stop, target, strategy, trail_atr, max_hold_days, p_win, thesis, edge, other_side, invalidation, paid_risks,
 unpaid_risks, confidence, oos_end, backtest_recent_return, backtest_older_return, embargo_bars, max_lookback_bars,
 horizon_bars, reasons (3-6, each citing a number and its source system), conflicts, fixes."""
 

@@ -88,6 +88,7 @@ def main(argv=None):
         ap.add_argument("--fast", action="store_true", help="cheapest: Vibe-Trading 4 steps + one Argon committee call")
         ap.add_argument("--paper", action="store_true", help="build the Alpaca PAPER order from the latest verdict")
         ap.add_argument("--send", action="store_true", help="with --paper: send it (paper-api.alpaca.markets only)")
+        ap.add_argument("--trail", action="store_true", help="with --paper: after a trailing-stop trade fills, swap its fixed stop for Alpaca's trailing stop")
         ap.add_argument("--gex", action="append", default=[], metavar="FILE",
                         help="your GEX/VEX heatmap screenshot (.png/.jpg/.webp) or notes file (.txt/.md/.csv); repeatable")
         ap.add_argument("--gex-note", action="append", default=[], metavar="TEXT", help="typed GEX/VEX notes, e.g. 'call wall 600, flip 590'")
@@ -96,7 +97,9 @@ def main(argv=None):
         out = Path(args.out)
         out.mkdir(exist_ok=True)
         if args.paper:
-            from .paper import paper
+            from .paper import paper, trail
+            if args.trail:
+                return trail(args.symbol, out, send=args.send)
             return paper(args.symbol, out, send=args.send)
         from .desk import report_md, run
         llm = Gemini(dry_run=args.dry_run)
@@ -121,7 +124,9 @@ def main(argv=None):
         print(f"Verdict: {r['final']}")
         o = r["order"]
         if o:
-            print(f"{o['side'].upper()} {o['qty']} {o['symbol']} · entry {o['entry']} · stop {o['stop']} · Target 1 {o['target_1']} · Target 2 {o['target_2']}")
+            ex = (f"trailing stop {o.get('trail_atr')} x ATR (${o.get('trail_amount')})" if o.get("exit_mode") == "trailing"
+                  else f"Target 1 {o['target_1']} · Target 2 {o['target_2']}")
+            print(f"{o['side'].upper()} {o['qty']} {o['symbol']} · entry {o['entry']} · stop {o['stop']} · {ex}")
         print(f"Report: {path}")
         if not args.dry_run:
             from .laws import journal

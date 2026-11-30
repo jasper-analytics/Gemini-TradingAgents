@@ -123,17 +123,27 @@ def _line(text, prefix):
 
 def from_run(r):
     j, o, rl = r.get("judge") or {}, r.get("order"), r.get("rules") or {}
-    side = j.get("decision") if j.get("decision") in ("long", "short") and j.get("target_1") is not None else "none"
+    t1, t2 = j.get("target_1"), j.get("target_2")
+    trailing = j.get("exit_mode") == "trailing"
+    if trailing:   # no fixed target: draw 1R and 2R as reference levels and say so on the chart
+        try:
+            e_, s_ = float(j["entry"]), float(j["stop"])
+            sg = 1 if j.get("decision") == "long" else -1
+            t1, t2 = round(e_ + sg * abs(e_ - s_), 6), round(e_ + 2 * sg * abs(e_ - s_), 6)
+        except (KeyError, TypeError, ValueError):
+            t1 = t2 = None
+    side = j.get("decision") if j.get("decision") in ("long", "short") and t1 is not None else "none"
     st = {s.get("stage"): s for s in r.get("stages", [])}
     vibe = next((s for k, s in st.items() if "Vibe" in str(k)), None)
     com = next((s for k, s in st.items() if "ommittee" in str(k)), None)
     factor = rl.get("size_factor", 1)
     unit = "shares" if not re.search(r"(-USD|USDT|USDC)$", r["symbol"]) else r["symbol"].split("-")[0]
     return {"note": f"Run {r.get('generated', '')}. Values below are this run's.", "symbol": r["symbol"], "side": side, "verdict": r.get("final", "NO-GO"),
-            "entry": j.get("entry"), "stop": j.get("stop"), "t1": j.get("target_1"), "t2": j.get("target_2"),
+            "entry": j.get("entry"), "stop": j.get("stop"), "t1": t1, "t2": t2,
             "regime": _line(r.get("plan_txt"), "Direction"), "thesis": _line(r.get("plan_txt"), "Thesis"),
             "backtest": f"Vibe-Trading: {vibe['status']}" if vibe else "not run", "committee": f"{com['stage']}: {com['status']}" if com else "not run",
-            "rules": f"{rl.get('verdict', 'n/a')}" + (f", size cut to {factor:.0%}" if factor and factor < 1 else ""),
+            "rules": f"{rl.get('verdict', 'n/a')}" + (f", size cut to {factor:.0%}" if factor and factor < 1 else "")
+                     + (f" · TRAILING stop {j.get('trail_atr')} x ATR, no fixed target (T1/T2 = 1R/2R reference)" if trailing else ""),
             "size": f"{o['qty']:g} {unit}" if o else "no position"}
 
 

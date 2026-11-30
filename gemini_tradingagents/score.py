@@ -1,7 +1,10 @@
 """Keep score: resolve past calls in reports/journal.csv against later daily bars.
 
-A call is a WIN if Target 1 trades before the stop, a LOSS if the stop trades first. If both trade in the same daily
-bar we cannot tell the order, so it counts as a LOSS (the cautious reading). Calls with no hit yet stay open.
+A fixed-target call is a WIN if Target 1 trades before the stop, a LOSS if the stop trades first. If both trade in the
+same daily bar we cannot tell the order, so it counts as a LOSS (the cautious reading). Calls with no hit yet stay open.
+A trailing-stop call is replayed on the daily bars: the stop starts at the initial stop and follows the highest close
+(lowest for a short) at the trailing distance; it is hit when a bar's low (high) reaches it, filled at that level or the
+open if the bar gapped through. A time stop exits at that bar's close. WIN = exit beyond the entry.
 The Brier score is the mean of (p_win - outcome)^2: 0 is perfect, 0.25 is a coin flip said with p = 0.5.
 """
 import csv
@@ -27,19 +30,46 @@ def calls(journal_path):
         if r.get("final") not in ("GO", "GO SMALLER") or r.get("decision") not in ("long", "short"):
             continue
         e, s, t1, pw = _f(r.get("entry")), _f(r.get("stop")), _f(r.get("target_1")), _f(r.get("p_win"))
-        if None in (e, s, t1, pw):
+        trail = _f(r.get("trail")) if r.get("exit_mode") == "trailing" else None
+        if None in (e, s, pw) or (t1 is None and trail is None):
             continue
         try:
             d = date.fromisoformat((r.get("time_utc") or "")[:10])
         except ValueError:
             continue
         out.append({"date": d, "symbol": r["symbol"], "side": r["decision"], "entry": e, "stop": s, "t1": t1, "p": pw,
-                    "gex": r.get("gex_map") == "used"})
+                    "gex": r.get("gex_map") == "used", "trail": trail, "max_hold": _f(r.get("max_hold_days"))})
     return out
+
+
+def resolve_trailing(call, bars):
+    """Replay a trailing stop on daily bars after the call's date. Returns ("win"|"loss"|"open", date)."""
+    long_ = call["side"] == "long"
+    e, stop, tr = call["entry"], call["stop"], call["trail"]
+    best, held = e, 0
+    for b in bars:
+        d = date.fromisoformat(b[0])
+        if d <= call["date"]:
+            continue
+        o, hi, lo, c = b[1], b[2], b[3], b[4]
+        held += 1
+        if long_ and lo <= stop:
+            px = min(o, stop)
+            return ("win" if px > e else "loss"), d
+        if not long_ and hi >= stop:
+            px = max(o, stop)
+            return ("win" if px < e else "loss"), d
+        if call.get("max_hold") and held >= call["max_hold"]:
+            return ("win" if (c > e if long_ else c < e) else "loss"), d
+        best = max(best, c) if long_ else min(best, c)
+        stop = max(stop, best - tr) if long_ else min(stop, best + tr)
+    return "open", None
 
 
 def resolve(call, bars):
     """bars: [(iso date, open, high, low, close, volume)]. Only bars after the call's date count."""
+    if call.get("trail"):
+        return resolve_trailing(call, bars)
     for b in bars:
         d = date.fromisoformat(b[0])
         if d <= call["date"]:

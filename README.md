@@ -83,6 +83,7 @@ gemini-tradingagents --dry-run AAPL             # print every command that would
 gemini-tradingagents AAPL --fast --gex gex.webp --gex vex.webp   # add your GEX/VEX heatmaps (see below)
 gemini-tradingagents AAPL --paper               # print the Alpaca PAPER bracket order from the latest verdict
 gemini-tradingagents AAPL --paper --send        # send it to Alpaca PAPER (paper-api.alpaca.markets only)
+gemini-tradingagents AAPL --paper --trail --send   # trailing-stop trade, after the fill: swap the fixed stop for a trailing stop
 gemini-tradingagents audit strategy.py --report backtest.txt   # Neon lists bugs, Carbon confirms each one
 ```
 
@@ -126,7 +127,7 @@ Checked in plain Python after the judge. The judge can be stricter, never looser
 |---|---|---|
 | Max loss at stop per trade | 1% of capital | `GD_MAX_RISK_PCT` |
 | Max position size | 20% of capital | `GD_MAX_POSITION_PCT` |
-| Min reward:risk | 1.5 | `GD_MIN_REWARD_RISK` |
+| Min reward:risk (fixed-target trades; trailing-stop trades use the backtest bar below) | 1.5 | `GD_MIN_REWARD_RISK` |
 | Stop at least this many ATR(14) away | 0.5 | `GD_MIN_STOP_ATR` |
 | Entry no further from last close | 3% | `GD_MAX_ENTRY_GAP_PCT` |
 | Daily loss limit | 2% | `GD_MAX_DAILY_LOSS_PCT` |
@@ -200,7 +201,22 @@ gemini-tradingagents AAPL --fast --gex levels.txt          # notes file only, no
 
 The map time is your `--gex-asof` if given, else the time printed on the map ("ET" is read as US Eastern), else the file's modification time. A time you type with no zone counts as your computer's local time.
 
-A used map goes to Neon's brief, the data pack (so `--fast`'s one-call committee sees it) and the Carbon judge, which uses it to place the stop and targets, not as an edge in itself, and is told the maps say nothing about expiries after the last column. The default 4-agent Vibe-Trading committee only takes a ticker, so use `--fast` if you want the committee to see your maps. The hard rules and trading laws are unchanged. The report has a "Your GEX/VEX input" section with the computed levels, the map's session and any warnings. `journal.csv` gets a `gex_map` column, and `gemini-tradingagents score` compares hit rate and Brier score for calls made with and without your maps.
+Maps that cover several months are also summarised by time to expiry (up to 2 weeks, 2 to 6 weeks, over 6 weeks), so a February wall does not look like it caps a two-week trade; the trailing-stop wall check uses only expiries within 6 weeks. A used map goes to Neon's brief, the data pack (so `--fast`'s one-call committee sees it) and the Carbon judge, which uses it to place the stop and targets, not as an edge in itself, and is told the maps say nothing about expiries after the last column. The default 4-agent Vibe-Trading committee only takes a ticker, so use `--fast` if you want the committee to see your maps. The hard rules and trading laws are unchanged. The report has a "Your GEX/VEX input" section with the computed levels, the map's session and any warnings. `journal.csv` gets a `gex_map` column, and `gemini-tradingagents score` compares hit rate and Brier score for calls made with and without your maps.
+
+## Trailing-stop mode (trend trades)
+
+A trend strategy that exits on a trailing stop or a signal has no profit target, so the 1.5 reward:risk rule cannot judge it, and a positive-GEX wall just above the price would block every trend entry. When the judge picks `exit_mode: "trailing"` it names the backtested strategy the trade follows, the initial stop, the trailing distance in ATR14 and the time stop, and Python then:
+
+| Check | Default | `.env` |
+|---|---|---|
+| The strategy's backtest (costs included): trades | 30+ | `GD_TRAIL_MIN_TRADES` |
+| Walk-forward windows profitable | 2 of 3 | `GD_TRAIL_MIN_WINDOW_SHARE` |
+| Profit factor | 1.3+ | `GD_TRAIL_MIN_PROFIT_FACTOR` |
+| Sharpe | 0.5+ | `GD_TRAIL_MIN_SHARPE` |
+| Expectancy per trade (win rate x win/loss ratio - loss rate) | > 0 | |
+| Size cut when the biggest positive-GEX strike in the trade's direction, expiring within 6 weeks, is within this many R of entry | 1R -> half size | `GD_GEX_WALL_R`, `GD_GEX_WALL_CUT` |
+
+Any miss is NO-GO. The EV and Kelly laws use the backtest's win rate (minus the 5% margin, and never above the judge's p) and win/loss ratio; the fair-value law does not apply without a target. `score` replays the trailing stop on the daily bars after each call (WIN = exit beyond the entry). On TradingView, 1R and 2R are drawn as reference levels and the panel says the exit is a trailing stop.
 
 ## See it on TradingView
 
@@ -214,7 +230,7 @@ It draws the levels with price tags, a RISK 1R box and a REWARD box from the sig
 
 ## Paper trading
 
-`--paper` turns the target position into Alpaca bracket orders: limit entry, stop-loss, whole shares; half the shares take profit at Target 1, the rest at Target 2 (one share: a single bracket to Target 2). It prints by default. `--send` posts it to `https://paper-api.alpaca.markets` with `ALPACA_KEY` / `ALPACA_SECRET` from an Alpaca paper account (no deposit needed). The code contains no live-trading endpoint. It refuses dry-run results and NO-GO verdicts. Stocks only.
+`--paper` turns the target position into Alpaca orders, whole shares, all GTC (Alpaca gives the stop and take-profit legs the entry's time in force, so a DAY order would drop the stop after the first day of a multi-week trade; an unfilled GTC entry stays open until you cancel it). Fixed-target trades: bracket orders, limit entry and stop-loss, half the shares taking profit at Target 1 and the rest at Target 2 (one share: a single bracket to Target 2). Trailing-stop trades: one OTO order, limit entry plus the initial stop; once it fills, `--paper --trail --send` cancels that stop and places Alpaca's own trailing stop on the whole position (`trail_price` = trail_atr x ATR14 from the research), and puts the fixed stop back if Alpaca refuses the trailing one. It prints by default. `--send` posts it to `https://paper-api.alpaca.markets` with `ALPACA_KEY` / `ALPACA_SECRET` from an Alpaca paper account (no deposit needed). The code contains no live-trading endpoint. It refuses dry-run results and NO-GO verdicts. Stocks only.
 
 ## Credits
 
