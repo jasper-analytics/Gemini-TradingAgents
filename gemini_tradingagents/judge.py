@@ -25,7 +25,11 @@ SCHEMA = {"type": "OBJECT", "properties": {
     "max_lookback_bars": {"type": "NUMBER", "nullable": True}, "horizon_bars": {"type": "NUMBER", "nullable": True},
     "exit_mode": {"type": "STRING", "enum": ["target", "trailing"]},
     "strategy": {"type": "NUMBER", "nullable": True}, "trail_atr": {"type": "NUMBER", "nullable": True},
-    "max_hold_days": {"type": "NUMBER", "nullable": True}},
+    "max_hold_days": {"type": "NUMBER", "nullable": True},
+    "revisit_if": {"type": "ARRAY", "items": {"type": "OBJECT", "properties": {
+        "kind": {"type": "STRING", "enum": ["signal", "close_above", "close_below", "other"]},
+        "strategy": {"type": "NUMBER", "nullable": True}, "level": {"type": "NUMBER", "nullable": True},
+        "note": {"type": "STRING"}}, "required": ["kind", "note"]}}},
     "required": ["verdict", "decision", "reasons", "p_win", "thesis", "edge", "other_side", "invalidation", "unpaid_risks"]}
 
 INSTRUCTION = """You are the risk manager and final judge of a trading research desk. Several systems studied the same
@@ -79,10 +83,16 @@ Trading laws (checked again in Python after you; a missing field means NO-GO):
   a target it does not use (such as a GEX level someone else named).
 - Each backtest block says whether that strategy's signal is on at the last bar. Base a trade on a strategy whose
   signal is on now and in your direction; if none is, the answer is normally no trade (say what would trigger one).
+- `revisit_if` (on NO-GO and GO SMALLER, else empty): up to 3 conditions that would make a fresh full run worthwhile.
+  A free daily check tests them, so make them checkable. kind "signal" with `strategy` set: that strategy in BACKTEST
+  RESULTS turning on (use it only for a strategy whose backtest you would accept). kind "close_above" or "close_below"
+  with `level`: a daily close beyond a price that appears in the inputs (a GEX wall, your invalidation, a breakout
+  level). kind "other": an event or fact no price can show (earnings, a filing); leave level null. `note` says in one
+  short sentence why it matters.
 - Limits are frozen: you may not propose changing risk limits or disabling the kill switch.
 Return JSON: verdict, decision, exit_mode, entry, stop, target, strategy, trail_atr, max_hold_days, p_win, thesis, edge, other_side, invalidation, paid_risks,
 unpaid_risks, confidence, oos_end, backtest_recent_return, backtest_older_return, embargo_bars, max_lookback_bars,
-horizon_bars, reasons (3-6, each citing a number and its source system), conflicts, fixes."""
+horizon_bars, reasons (3-6, each citing a number and its source system), conflicts, fixes, revisit_if."""
 
 
 def _prompt(sym, metrics_txt, stages, mandate):

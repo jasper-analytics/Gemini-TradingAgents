@@ -198,7 +198,7 @@ def run(llm, sym, out_dir, capital=10_000, dry_run=False, only=None, deep=False,
                          strategy=verdict.get("strategy"))
     shadows = shadow_candidates(final, order, verdict, backtests, com_txt, m) if not dry_run else []
     return {"plan_txt": ptxt, "symbol": sym, "generated": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"), "metrics_txt": mtxt,
-            "stages": st, "judge": verdict, "judge_engine": engine, "calc": calc,
+            "metrics": {k: m.get(k) for k in ("last_close", "date", "atr14")}, "stages": st, "judge": verdict, "judge_engine": engine, "calc": calc,
             "rules": {"verdict": rv, "reasons": rreasons, "size_factor": factor},
             "laws": {"verdict": lv, "results": lres, "size_factor": lfactor, "numbers": lnums}, "final": final, "order": order,
             "options_map": gmap, "options_stage": gstage, "agents_file": str(agents_file) if agents_file else None,
@@ -256,6 +256,9 @@ Computed in Python:
 
 ## Shadow trades (recorded, not taken)
 {shadow_text(r)}
+
+## Revisit if (checked daily by `gemini-tradingagents watch`, free)
+{revisit_text(j)}
 
 ## Your GEX/VEX input
 {options_section(r)}
@@ -319,6 +322,15 @@ def shadow_text(r):
     return "\n".join(f"- {x['source']}: {x['side']} from {x['entry']:,.2f}, stop {x['stop']:,.2f}" for x in sh) + (
         f"\n\nNot orders. `gemini-tradingagents score` settles them (stop, or exit after {days} trading days) to show "
         "whether the NO-GO was right.")
+
+
+def revisit_text(j):
+    rv = j.get("revisit_if") or []
+    if not rv:
+        return "- (none given)"
+    f = lambda c: {"signal": f"strategy {c.get('strategy')} signal turns on", "close_above": f"daily close above {c.get('level')}",
+                   "close_below": f"daily close below {c.get('level')}"}.get(c.get("kind"), "event")
+    return "\n".join(f"- {f(c)}: {c.get('note', '')}" for c in rv)
 
 
 def exit_text(j):

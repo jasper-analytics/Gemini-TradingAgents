@@ -218,6 +218,25 @@ A trend strategy that exits on a trailing stop or a signal has no profit target,
 
 Any miss is NO-GO. Each backtest block also says whether that strategy's signal is on at the last bar (from the engine's target_positions.csv), and the judge is told to trade only a strategy whose signal is on now, and to use trailing mode, not reward:risk, for strategies that exit on a signal or a trailing stop. The EV and Kelly laws use the backtest's win rate (minus the 5% margin, and never above the judge's p) and win/loss ratio; the fair-value law does not apply without a target. `score` replays the trailing stop on the daily bars after each call (WIN = exit beyond the entry). On TradingView, 1R and 2R are drawn as reference levels and the panel says the exit is a trailing stop.
 
+## Daily routine: `watch` (free), full runs only when it matters
+
+A full run costs about $2, most of it Neon's research, which changes little from day to day. Each real run now saves
+what a cheap recheck needs in `reports/watch/`: the backtested strategies' own code, their signal on the last bar,
+your GEX levels and the judge's `revisit_if` conditions (on NO-GO the judge lists up to three: a strategy turning on,
+a close beyond a level from the inputs, or an event to keep in mind).
+
+```
+.venv/bin/gemini-tradingagents watch            # every ticker with a saved run
+.venv/bin/gemini-tradingagents watch AMZN AMD   # only these
+```
+
+`watch` makes no model calls. For each ticker it reruns each strategy's code on the latest daily prices (in
+Vibe-Trading's venv, which has pandas), checks the judge's conditions against the closes since the run, notes any GEX
+strike price has reached, and ends with "full run: SUGGESTED (why)" or "not needed today". A full run is also
+suggested once the last one is `GD_WATCH_FULL_RUN_DAYS` (7) days old. Event conditions ("earnings on Feb 2") are
+shown as reminders; they cannot be checked from prices. The rerun uses Yahoo's daily bars, so a signal right at its
+threshold can differ slightly from the backtest's data.
+
 ## Shadow trades: was the NO-GO right?
 
 `score` only learns from GO calls, so a strict desk that keeps saying NO-GO never finds out whether it was right. On every NO-GO run the desk records, in `reports/shadow.csv` (never as orders):

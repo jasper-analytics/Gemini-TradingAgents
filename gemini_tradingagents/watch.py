@@ -1,0 +1,211 @@
+"""Free daily check between full runs. No model calls.
+
+After each real run, save_state() keeps what the next check needs in reports/watch/: the backtested strategies' code
+(copied from Vibe's run folder), their signal on the last bar, the judge's `revisit_if` conditions and your GEX levels.
+`gemini-tradingagents watch` then reruns each strategy's own code on the latest daily prices (in Vibe-Trading's venv,
+which has pandas), checks the conditions against the latest close, and says which tickers deserve a full run today."""
+import json
+import os
+import shutil
+import subprocess
+from datetime import date, datetime, timezone
+from pathlib import Path
+
+from . import data
+
+RUNNER = r"""
+import importlib.util, json, sys
+import pandas as pd
+path, code = sys.argv[1], sys.argv[2]
+bars = json.load(sys.stdin)
+df = pd.DataFrame([b[1:6] for b in bars], columns=["open", "high", "low", "close", "volume"],
+                  index=pd.DatetimeIndex([b[0] for b in bars]))
+spec = importlib.util.spec_from_file_location("signal_engine", path)
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+sig = mod.SignalEngine().generate({code: df})[code].reindex(df.index).fillna(0.0)
+print(json.dumps([[d.strftime("%Y-%m-%d"), float(v)] for d, v in sig.items()]))
+"""
+
+
+def state_dir(out_dir):
+    return Path(out_dir) / "watch"
+
+
+def _levels(gmap):
+    """GEX strikes from the checked map: the largest positive/negative strike above and below spot, for all expiries
+    and for expiries within 6 weeks."""
+    if not gmap or not gmap.get("use"):
+        return None
+    lv = {}
+    for name, c in (("all expiries", (gmap.get("computed") or {}).get("GEX")),
+                    ("within 6 weeks", ((gmap.get("buckets") or {}).get("horizon") or {}).get("GEX"))):
+        if c:
+            got = {k: float(c[k][0]) for k in ("pos_above", "pos_below", "neg_above", "neg_below") if c.get(k)}
+            if got:
+                lv[name] = got
+    return {"as_of": gmap.get("as_of"), "levels": lv} if lv else None
+
+
+def save_state(r, out_dir):
+    """Keep what `watch` needs after a real run. Strategy code is copied, so Vibe can clean its own folders."""
+    sym = r["symbol"]
+    d = state_dir(out_dir)
+    d.mkdir(parents=True, exist_ok=True)
+    vibe = next((s for s in r.get("stages") or [] if s.get("stage") == "Vibe-Trading"), {})
+    strategies = []
+    for b in vibe.get("backtests") or []:
+        src = Path(b.get("path") or "") / "code" / "signal_engine.py"
+        code_file = None
+        if src.is_file():
+            code_file = d / f"{sym}-s{b['index']}.py"
+            shutil.copyfile(src, code_file)
+        strategies.append({k: b.get(k) for k in ("index", "name", "signal_now", "signal_since", "sharpe", "trades",
+                                                 "profit_factor", "wf_profitable", "wf_windows")}
+                          | {"code_file": code_file.name if code_file else None})
+    m = r.get("metrics") or {}
+    st = {"symbol": sym, "generated": r.get("generated"), "final": r.get("final"), "last_close": m.get("last_close"),
+          "last_bar": m.get("date"), "atr14": m.get("atr14"), "strategies": strategies,
+          "revisit_if": (r.get("judge") or {}).get("revisit_if") or [], "gex": _levels(r.get("options_map"))}
+    (d / f"{sym}.json").write_text(json.dumps(st, indent=1), encoding="utf-8")
+    return d / f"{sym}.json"
+
+
+def _vibe_python():
+    from .stages import vibe_exe
+    exe = Path(vibe_exe())
+    for name in ("python", "python3"):
+        if (exe.parent / name).exists():
+            return str(exe.parent / name)
+    return None
+
+
+def run_strategy(code_file, sym, bars, py=None):
+    """[(date, signal)] from the strategy's own SignalEngine on these bars, or raises with the reason."""
+    from .stages import vibe_codes
+    py = py or _vibe_python()
+    if not py:
+        raise RuntimeError("Vibe-Trading's Python not found (run install.sh)")
+    p = subprocess.run([py, "-I", "-c", RUNNER, str(code_file), vibe_codes(sym)[0]], input=json.dumps(bars),
+                       capture_output=True, text=True, timeout=120)
+    if p.returncode != 0:
+        raise RuntimeError((p.stderr or p.stdout).strip().splitlines()[-1][:200] if (p.stderr or p.stdout).strip() else f"exit {p.returncode}")
+    return json.loads(p.stdout.strip().splitlines()[-1])
+
+
+def side_run(sig):
+    """(side, since, bars) of the current run of the same side at the end of a [(date, value)] list."""
+    sign = lambda v: "long" if v > 1e-9 else "short" if v < -1e-9 else "flat"
+    if not sig:
+        return None, None, 0
+    side, n, since = sign(sig[-1][1]), 0, sig[-1][0]
+    for d_, v in reversed(sig):
+        if sign(v) != side:
+            break
+        n, since = n + 1, d_
+    return side, since, n
+
+
+def check(st, bars, run=run_strategy, today=None):
+    """One ticker: (lines, triggers). Triggers are the reasons a full run is worth paying for today."""
+    today = today or date.today()
+    m = data.metrics(bars)
+    last, atr, last_bar = m.get("last_close"), m.get("atr14"), m.get("date")
+    sym = st["symbol"]
+    lines, trig = [], []
+    gen = st.get("generated") or ""
+    try:
+        age = (today - date.fromisoformat(gen[:10])).days
+    except ValueError:
+        age = None
+    lines.append(f"{sym}: close {last:,.2f} on {last_bar} · last full run {gen[:10] or '?'} ({st.get('final')}"
+                 + (f", {age} days ago)" if age is not None else ")"))
+    due = int(os.environ.get("GD_WATCH_FULL_RUN_DAYS", "7"))
+    if age is not None and age >= due:
+        trig.append(f"last full run is {age} days old (GD_WATCH_FULL_RUN_DAYS {due})")
+    since_run = [b for b in bars if b[0] > (st.get("last_bar") or "")]
+    hi = max((b[2] for b in since_run), default=None)
+    lo = min((b[3] for b in since_run), default=None)
+    closes = [b[4] for b in since_run]
+    atr_d = lambda lvl: f"{abs(last - lvl) / atr:.1f} ATR" if atr else "?"
+    live_now = {}
+    for s in st.get("strategies") or []:
+        tag = f"  strategy {s['index']}: {s['name']} (Sharpe {s.get('sharpe') if s.get('sharpe') is not None else 'n/a'})"
+        cf = s.get("code_file")
+        if not cf:
+            lines.append(tag + ": no saved code, cannot recheck")
+            continue
+        try:
+            side, since, n = side_run(run(Path(st["_dir"]) / cf, sym, bars))
+        except Exception as e:
+            lines.append(tag + f": recheck failed ({str(e)[:120]})")
+            continue
+        live_now[s["index"]] = side
+        was = s.get("signal_now")
+        if side in ("long", "short") and side != was:
+            lines.append(tag + f": NEW {side.upper()} since {since} (was {was})")
+            trig.append(f"strategy {s['index']} turned {side} on {since}")
+        elif side in ("long", "short"):
+            lines.append(tag + f": still {side.upper()} since {since} ({n} bars)")
+        else:
+            lines.append(tag + f": flat" + (f" (was {was}, turned flat {since})" if was in ("long", "short") else ""))
+    for c in st.get("revisit_if") or []:
+        k, lvl, note = c.get("kind"), c.get("level"), c.get("note", "")
+        if k == "signal":
+            on = live_now.get(c.get("strategy")) in ("long", "short")
+            lines.append(f"  revisit if strategy {c.get('strategy')} turns on: {'YES' if on else 'not yet'} · {note}")
+            if on:
+                trig.append(f"judge's condition met: strategy {c.get('strategy')} is on")
+        elif k in ("close_above", "close_below") and lvl is not None:
+            hit = [x for x in closes if (x > lvl if k == "close_above" else x < lvl)]
+            word = "above" if k == "close_above" else "below"
+            lines.append(f"  revisit if a close {word} {lvl:,.2f}: " + (f"YES ({len(hit)} close(s) since the run)" if hit
+                         else f"not yet, {atr_d(lvl)} away") + f" · {note}")
+            if hit:
+                trig.append(f"judge's condition met: close {word} {lvl:,.2f}")
+        else:
+            lines.append(f"  reminder (not checkable): {note}")
+    g = st.get("gex")
+    if g:
+        crossed = []
+        for name, lv in g["levels"].items():
+            for k in ("pos_above", "neg_above"):
+                strike = lv.get(k)
+                if strike and hi is not None and hi >= strike:
+                    crossed.append(f"{name} {k.replace('_', ' ')} {strike:g} reached (high {hi:,.2f})")
+            for k in ("pos_below", "neg_below"):
+                strike = lv.get(k)
+                if strike and lo is not None and lo <= strike:
+                    crossed.append(f"{name} {k.replace('_', ' ')} {strike:g} reached (low {lo:,.2f})")
+        lines.append(f"  GEX levels (maps as of {g.get('as_of')}): " + ("; ".join(crossed) if crossed else "none reached since the run"))
+        if crossed:
+            trig.append("price reached a GEX level from your map (take fresh maps)")
+    lines.append("  -> full run: " + ("SUGGESTED (" + "; ".join(trig) + ")" if trig else "not needed today"))
+    return lines, trig
+
+
+def watch(out_dir="reports", symbols=None, bars_fn=None):
+    d = state_dir(out_dir)
+    files = sorted(d.glob("*.json")) if d.is_dir() else []
+    if symbols:
+        files = [f for f in files if f.stem in {s.upper() for s in symbols}]
+    if not files:
+        return ("Nothing to watch yet. Every full run from now on saves its strategies and the judge's conditions in "
+                f"{d}/; `watch` checks them for free.")
+    bars_fn = bars_fn or data.daily_bars
+    out, todo = [], []
+    for f in files:
+        st = json.loads(f.read_text(encoding="utf-8"))
+        st["_dir"] = str(d)
+        try:
+            bars = [list(b) for b in bars_fn(st["symbol"])]
+        except Exception as e:
+            out.append(f"{st['symbol']}: prices not loaded ({str(e)[:120]})")
+            continue
+        lines, trig = check(st, bars)
+        out += lines + [""]
+        if trig:
+            todo.append(st["symbol"])
+    head = f"Watch · {datetime.now(timezone.utc):%Y-%m-%d %H:%M} UTC · no model calls\n" + (
+        f"Full run suggested: {', '.join(todo)}\n" if todo else "No full run needed today.\n")
+    return head + "\n" + "\n".join(out).rstrip()

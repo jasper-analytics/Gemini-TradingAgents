@@ -5,6 +5,7 @@
   gemini-tradingagents AAPL --paper             print the Alpaca PAPER order from the latest AAPL verdict
   gemini-tradingagents AAPL --paper --send      send it to Alpaca PAPER (paper-api only)
   gemini-tradingagents audit strategy.py --report backtest.txt
+  gemini-tradingagents watch                  free daily check: which tickers deserve a full run today
   gemini-tradingagents shadow-backfill        shadow trades for older NO-GO reports (no model calls)
   gemini-tradingagents doctor                   what is installed, which keys are set
   gemini-tradingagents models                   which model does which job
@@ -78,7 +79,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(prog="gemini-tradingagents", description="Three proven trading repos, four Gemini 4 models, one verdict.")
     ap.add_argument("--dry-run", action="store_true", help="show every command, call nothing (no key needed)")
     ap.add_argument("--out", default="reports")
-    cmds = {"audit", "doctor", "models", "score", "shadow-backfill"}
+    cmds = {"audit", "doctor", "models", "score", "shadow-backfill", "watch"}
     takes_value = {"--out", "--only", "--capital", "--report", "--gex", "--gex-note", "--gex-asof"}
     first = next((a for i, a in enumerate(argv) if not a.startswith("-") and (i == 0 or argv[i - 1] not in takes_value)), None)
     if first and first not in cmds:
@@ -139,6 +140,11 @@ def main(argv=None):
             from .laws import journal, shadow_journal
             journal(out / "journal.csv", r)
             shadow_journal(out / "shadow.csv", r)
+            from .watch import save_state
+            try:
+                save_state(r, out)
+            except Exception as e:   # never lose a run's report over the watch file
+                print(f"watch state not saved: {str(e)[:160]}")
             if r.get("shadows"):
                 print(f"Shadow trades recorded (not taken): {len(r['shadows'])} -> {out / 'shadow.csv'}")
         from .pine import write as write_pine
@@ -152,9 +158,15 @@ def main(argv=None):
     sub.add_parser("doctor")
     sub.add_parser("models")
     sub.add_parser("score", help="hit rate, Brier score and calibration of past GO calls in reports/journal.csv")
+    w = sub.add_parser("watch", help="free daily check: rerun saved strategies on new prices, check the judge's conditions and your GEX levels")
+    w.add_argument("symbols", nargs="*", help="only these tickers (default: every ticker with a full run)")
     b = sub.add_parser("shadow-backfill", help="add shadow trades for NO-GO reports made before shadow scoring (no model calls)")
     b.add_argument("files", nargs="*", help="report .md files (default: every report in --out)")
     args = ap.parse_args(argv)
+    if args.cmd == "watch":
+        from .watch import watch
+        print(watch(args.out, args.symbols))
+        return 0
     if args.cmd == "shadow-backfill":
         from .backfill import backfill
         print(backfill(args.out, args.files))

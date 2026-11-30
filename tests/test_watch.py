@@ -1,0 +1,117 @@
+"""watch: rerun saved strategies on new prices, check the judge's conditions and GEX levels. No model calls."""
+import json
+import sys
+from datetime import date, timedelta
+from pathlib import Path
+
+import pytest
+
+from gemini_tradingagents import desk, stages, watch
+
+SMA_CROSS = '''import pandas as pd
+from typing import Dict
+
+
+class SignalEngine:
+    def generate(self, data_map: Dict[str, pd.DataFrame]) -> Dict[str, pd.Series]:
+        out = {}
+        for code, df in data_map.items():
+            close = df["close"]
+            out[code] = (close > close.rolling(5).mean()).astype(float)
+        return out
+'''
+
+
+def bars_from(closes, start=date(2026, 9, 1)):
+    out, d = [], start
+    for c in closes:
+        while d.weekday() >= 5:
+            d += timedelta(days=1)
+        out.append([d.isoformat(), c, c + 1, c - 1, c, 1e6])
+        d += timedelta(days=1)
+    return out
+
+
+def test_runner_uses_the_strategys_own_code(tmp_path):
+    pytest.importorskip("pandas")
+    f = tmp_path / "X-s1.py"
+    f.write_text(SMA_CROSS, encoding="utf-8")
+    bars = bars_from([100 - i for i in range(30)] + [75, 80, 85])           # falling, then three up days
+    sig = watch.run_strategy(f, "X", bars, py=sys.executable)
+    assert len(sig) == 33 and sig[-1][1] == 1.0 and sig[-5][1] == 0.0
+    assert watch.side_run(sig)[0] == "long" and watch.side_run(sig)[2] >= 3
+
+
+def _state(**kw):
+    st = {"symbol": "AMZN", "generated": "2026-11-30 10:21 UTC", "final": "NO-GO", "last_close": 100.0, "last_bar": "2026-10-09",
+          "atr14": 2.0, "_dir": "/x",
+          "strategies": [{"index": 1, "name": "Pullback", "signal_now": "flat", "sharpe": 0.42, "code_file": "AMZN-s1.py"},
+                         {"index": 2, "name": "MACD", "signal_now": "long", "sharpe": 0.87, "code_file": "AMZN-s2.py"}],
+          "revisit_if": [{"kind": "close_above", "level": 104.0, "note": "clears the 104 GEX wall"},
+                         {"kind": "signal", "strategy": 1, "note": "pullback entry"},
+                         {"kind": "other", "note": "earnings on Feb 2"}],
+          "gex": {"as_of": "2026-11-28T01:59", "levels": {"within 6 weeks": {"pos_above": 110.0, "neg_below": 90.0}}}}
+    st.update(kw)
+    return st
+
+
+def fake_run(sides):
+    def run(path, sym, bars):
+        v = sides[Path(path).name]
+        return [[b[0], v] for b in bars]
+    return run
+
+
+def test_check_flags_flip_condition_and_level():
+    bars = bars_from([100] * 30 + [101, 103, 105])                              # last bar ~ 2026-10-15
+    lines, trig = watch.check(_state(), bars, run=fake_run({"AMZN-s1.py": 1.0, "AMZN-s2.py": 1.0}), today=date(2026, 12, 2))
+    txt = "\n".join(lines)
+    assert "strategy 1: Pullback (Sharpe 0.42): NEW LONG" in txt and "strategy 2: MACD (Sharpe 0.87): still LONG" in txt
+    assert "revisit if a close above 104.00: YES" in txt and "revisit if strategy 1 turns on: YES" in txt
+    assert "reminder (not checkable): earnings on Feb 2" in txt
+    assert any("strategy 1 turned long" in t for t in trig) and any("close above 104.00" in t for t in trig)
+    assert "full run: SUGGESTED" in txt
+
+
+def test_check_quiet_day_and_weekly_due():
+    bars = bars_from([100] * 33)
+    quiet = watch.check(_state(), bars, run=fake_run({"AMZN-s1.py": 0.0, "AMZN-s2.py": 0.0}), today=date(2026, 12, 2))
+    txt = "\n".join(quiet[0])
+    assert quiet[1] == [] and "not yet, 2.0 ATR away" in txt and "full run: not needed today" in txt
+    assert "MACD (Sharpe 0.87): flat (was long" in txt and "none reached since the run" in txt
+    old = watch.check(_state(), bars, run=fake_run({"AMZN-s1.py": 0.0, "AMZN-s2.py": 0.0}), today=date(2026, 12, 8))
+    assert any("8 days old" in t for t in old[1])
+
+
+def test_gex_level_reached_and_recheck_failure():
+    bars = bars_from([100] * 30 + [104, 109, 103])                              # high 110 touches the 110 wall
+    def boom(path, sym, bars):
+        raise RuntimeError("NameError: x")
+    lines, trig = watch.check(_state(revisit_if=[]), bars, run=boom, today=date(2026, 12, 1))
+    txt = "\n".join(lines)
+    assert "recheck failed (NameError: x)" in txt and "within 6 weeks pos above 110 reached" in txt
+    assert trig == ["price reached a GEX level from your map (take fresh maps)"]
+
+
+def test_save_state_after_a_run(monkeypatch, tmp_path):
+    from tests.test_desk import FakeLLM, _patch, _tmp
+    s1 = tmp_path / "vibe-run" / "s1"
+    (s1 / "code").mkdir(parents=True)
+    (s1 / "code" / "signal_engine.py").write_text(SMA_CROSS, encoding="utf-8")
+    bt = {"index": 1, "name": "SMA5", "path": str(s1), "signal_now": "flat", "sharpe": 0.6, "trades": 40}
+    _patch(monkeypatch, {})
+    monkeypatch.setattr(stages, "vibe_trading", lambda sym, dry_run=False, deep=False, plan="", iters=None, names=(): {
+        "stage": "Vibe-Trading", "status": "ok", "model": "m", "command": "c", "output": "Sharpe 0.6", "stderr": "", "backtests": [bt]})
+    v = {"verdict": "NO-GO", "decision": "no trade", "reasons": ["r"],
+         "revisit_if": [{"kind": "signal", "strategy": 1, "note": "wait for the cross"}]}
+    out = Path(_tmp())
+    r = desk.run(FakeLLM(v), "TEST", out, capital=100_000)
+    p = watch.save_state(r, out)
+    st = json.loads(p.read_text(encoding="utf-8"))
+    assert st["revisit_if"][0]["note"] == "wait for the cross" and st["last_close"] and st["atr14"]
+    assert st["strategies"][0]["code_file"] == "TEST-s1.py" and (out / "watch" / "TEST-s1.py").read_text() == SMA_CROSS
+    assert "strategy 1 signal turns on: wait for the cross" in desk.report_md(r, "")
+
+
+def test_watch_without_state(tmp_path):
+    assert "Nothing to watch yet" in watch.watch(tmp_path)

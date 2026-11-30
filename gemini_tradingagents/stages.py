@@ -328,7 +328,7 @@ def _backtests(run_dir, names=()):
         blocks.append("\n".join(lines))
         if numbered:
             wfd = wf if isinstance(wf, dict) else {}
-            records.append({"index": idx + 1, "name": label, "dir": sub_,
+            records.append({"index": idx + 1, "name": label, "dir": sub_, "path": str(mf.parent.parent),
                             "trades": _f(row.get("trade_count")), "win_rate": _f(row.get("win_rate")),
                             "profit_factor": _f(row.get("profit_factor")), "profit_loss_ratio": _f(row.get("profit_loss_ratio")),
                             "sharpe": _f(row.get("sharpe")), "cagr": _f(row.get("annual_return")),
