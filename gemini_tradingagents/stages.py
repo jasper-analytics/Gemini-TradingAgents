@@ -62,25 +62,69 @@ def _run(name, cmd, env_extra, dry_run, cwd=None):
 # 1. Hydrogen -> Vibe-Trading -------------------------------------------------------------------------
 # Purged walk-forward (idea from the Kaggle Jane Street Market Prediction solutions; no code copied)
 EMBARGO = ("Leave an embargo gap of at least max(longest lookback, holding period) bars between every train and test window, and report: the embargo in bars, the longest lookback in bars, the holding period in bars, the last out-of-sample date, and the return of the recent half vs the older half of the test period. ")
+def vibe_codes(sym):
+    """Vibe-Trading's code and data source for a ticker: AAPL -> AAPL.US on yfinance, BTCUSDT -> BTC-USDT on okx."""
+    s_ = sym.upper()
+    if s_.endswith("USDT"):
+        return s_[:-4].rstrip("-") + "-USDT", "okx"
+    if "." in s_ or "-" in s_ or "/" in s_:
+        return s_, "auto"
+    return s_ + ".US", "yfinance"
+
+
+SIGNAL_ENGINE = """import numpy as np
+import pandas as pd
+from typing import Dict
+
+
+class SignalEngine:
+    def generate(self, data_map: Dict[str, pd.DataFrame]) -> Dict[str, pd.Series]:
+        out = {}
+        for code, df in data_map.items():   # df: open, high, low, close, volume; DatetimeIndex
+            close = df["close"]
+            signal = pd.Series(0.0, index=df.index)
+            # ... entry / exit rules here, using data up to each bar's close ...
+            out[code] = signal.fillna(0.0).clip(-1.0, 1.0)
+        return out"""
+
+
 def vibe_prompt_fast(sym, plan):
-    """Short data pack + backtest. Built to finish inside GD_VIBE_MAX_ITER_FAST steps: a fixed history length, at most
-    GD_VIBE_MAX_STRATEGIES strategies (desk.py trims the plan), news only with GD_VIBE_NEWS=1, metrics copied from tools."""
+    """Backtest brief for a short Vibe-Trading run. Everything the engine needs is given, so the agent only writes
+    files, syntax-checks and calls `backtest`: no skill loading, no price summary (Python already computes those),
+    at most GD_VIBE_MAX_STRATEGIES strategies (desk.py trims the plan), news only with GD_VIBE_NEWS=1."""
+    from datetime import date, timedelta
     years = int(os.environ.get("GD_VIBE_YEARS", "5"))
     news = os.environ.get("GD_VIBE_NEWS", "0") == "1"
-    return (f"Data pack for {sym}, keep it short. Load {years} years of daily prices; report last close, 20/60/250-day "
-            "returns, volatility and max drawdown. Then backtest the strategies in the PLAN below with the built-in "
-            "engine, following the strategy-generate skill: for each strategy write config.json (with fees, "
-            f"{years} years of dates and \"validation\": {{\"walk_forward\": {{\"n_windows\": 3}}}}) and "
-            "code/signal_engine.py, then call the `backtest` tool. Do NOT write your own backtest, walk-forward or metric "
-            "code in bash; use bash only for the skill's syntax check. If the PLAN asks for a longer history, a "
-            "train/test split or an embargo, use the built-in walk-forward instead and say so. "
-            "Report, for buy-and-hold (the engine's benchmark) and each strategy, as a table: CAGR, Sharpe, max drawdown, "
-            "trade count, and the walk-forward profitable windows and consistency rate. Copy every metric exactly from "
-            "the backtest tool's output; never compute, round or estimate a number yourself, and write n/a when a "
-            "metric is not in the tool output. "
-            + ("List up to 5 news headlines from the last 14 days with date and URL; skip them if you run short of steps. "
-               if news else "Do not fetch news. ")
-            + "Source and as-of date for every number. Under 400 words.\n\nPLAN (from the desk's lead analyst)\n" + plan)
+    code, source = vibe_codes(sym)
+    end = date.today()
+    start = end - timedelta(days=int(years * 365.25) + 330)          # + ~220 trading days of indicator warm-up
+    config = {"source": source, "codes": [code], "start_date": start.isoformat(), "end_date": end.isoformat(),
+              "warmup_bars": 220, "interval": "1D", "initial_cash": 1000000, "commission": 0.0005,
+              "extra_fields": None, "fundamental_fields": None, "optimizer": None, "optimizer_params": {},
+              "engine": "daily", "position_adjustment": "hold", "validation": {"walk_forward": {"n_windows": 3}}}
+    return (f"Backtest task for {sym}. Price statistics are already computed elsewhere: do not load market data, "
+            "indicators, risk or quantlib tools, and do not load skills. Everything you need is here.\n\n"
+            "For EACH strategy in the PLAN below, use its own sub-directory of the run directory you were given "
+            "(s1 for the first strategy, s2 for the second; pass that sub-directory as run_dir to `backtest`):\n"
+            "1. write_file config.json with exactly this content:\n" + json.dumps(config, indent=1) + "\n"
+            "2. write_file code/signal_engine.py following this contract (plain Python, no Markdown fences):\n"
+            + SIGNAL_ENGINE + "\n"
+            "   Rules: the signal Series must use df's index; values 1.0 long, 0.0 flat, -1.0 short; set each bar's signal "
+            "from data up to that bar's close and do NOT shift it (the engine fills at the next bar's open); no "
+            "hardcoded dates or codes; implement entries, exits, stops and time stops with pandas/numpy only; fill "
+            "the indicator warm-up with 0.\n"
+            "3. bash: python -c \"import ast; ast.parse(open('code/signal_engine.py').read()); print('OK')\"\n"
+            "4. call the `backtest` tool on that run directory. If it returns an error, fix the file it names and "
+            "call `backtest` again.\n"
+            "Use only write_file, bash and backtest. Do NOT write your own backtest, walk-forward or metric code. If "
+            "the PLAN asks for a longer history, a train/test split or an embargo, the built-in walk-forward above "
+            "replaces it: say so.\n\n"
+            "Answer with one table: for each strategy and for the engine's benchmark (buy-and-hold), CAGR, Sharpe, max "
+            "drawdown, trade count, walk-forward profitable windows and consistency rate, plus the backtest period. "
+            "Copy every number exactly from the backtest tool's output; never compute, round or estimate a number, "
+            "and write n/a when it is not there. "
+            + ("Then list up to 5 news headlines from the last 14 days with date and URL. " if news else "No news. ")
+            + "Under 300 words.\n\nPLAN (from the desk's lead analyst)\n" + plan)
 
 
 VIBE_PROMPT = ("Build a data pack for {sym}. 1) Load 2 years of daily prices; report last close, 20/60/250-day returns, "
@@ -166,10 +210,22 @@ def vibe_usage(since):
 _METRIC = re.compile(r"(sharpe|cagr|max(imum)?[ _]?drawdown|trades?|win[ _]?rate)[^\n0-9-]{0,40}-?\d+(\.\d+)?", re.I)
 
 
+_NUM = re.compile(r"(?<![\w.])-?\d+(\.\d+)?%?(?![\w.])")
+
+
 def has_metrics(text):
-    """True if the backtest answer carries real numbers: Vibe's metrics.csv, or at least two metric-number pairs."""
+    """True if the backtest answer carries real numbers: Vibe's metrics.csv, two metric-number pairs on a line, or a
+    table whose header names a metric and whose rows hold at least three numbers."""
     t = text or ""
-    return "artifacts/metrics.csv" in t or len(_METRIC.findall(t)) >= 2
+    if "artifacts/metrics.csv" in t or len(_METRIC.findall(t)) >= 2:
+        return True
+    lines = t.splitlines()
+    for i, line in enumerate(lines):
+        if "|" in line and re.search(r"sharpe|cagr|drawdown", line, re.I):
+            rows = [x for x in lines[i + 1:i + 8] if "|" in x and not re.fullmatch(r"[\s|:-]+", x)]
+            if any(len(_NUM.findall(r)) >= 3 for r in rows):
+                return True
+    return False
 
 
 def vibe_trading(sym, dry_run=False, deep=False, plan="(no plan: test a 20/50 SMA crossover)", iters=None):

@@ -113,7 +113,7 @@ Tuning the Vibe-Trading backtest in `.env`:
 
 A Vibe-Trading stage that finishes without any backtest numbers shows `ok (no metrics)`, and the judge treats it as no backtest.
 
-In `--fast` (and default) runs Vibe-Trading backtests with its built-in engine and its built-in walk-forward (3 consecutive windows, checked for consistency), with its own Python first on PATH so its skills can run. That walk-forward has no train/test split or embargo, so rule 15 (purged walk-forward) halves the size of any GO from these runs; `--deep` still asks for the purged version.
+In `--fast` (and default) runs Vibe-Trading gets a self-contained backtest brief: a ready `config.json` for the ticker (5 years plus a 220-bar warm-up, 5 bps fees, `yfinance` for US stocks, `okx` for `...USDT`), the `SignalEngine` contract, and three allowed tools (write the files, syntax-check, `backtest`). It skips the price summary the desk already computes in Python, runs with its own Python first on PATH, and uses the engine's built-in walk-forward (3 consecutive windows, checked for consistency). That walk-forward has no train/test split or embargo, so rule 15 (purged walk-forward) halves the size of any GO from these runs; `--deep` still asks for the purged version.
 
 Every report ends with a per-stage token and price table. Set a budget alert on your Google Cloud project
 (Billing > Budgets & alerts) before running it on a schedule.

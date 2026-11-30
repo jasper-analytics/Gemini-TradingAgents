@@ -150,9 +150,16 @@ def test_no_metrics_status(monkeypatch):
 
 
 def test_fast_prompt_years_and_news(monkeypatch):
+    import json as _json
+    from datetime import date
     monkeypatch.setenv("GD_VIBE_YEARS", "5")
     p = stages.vibe_prompt_fast("AAPL", "PLAN TEXT")
-    assert "Load 5 years" in p and "Do not fetch news" in p and p.endswith("PLAN TEXT") and "never compute" in p
+    assert "No news." in p and p.endswith("PLAN TEXT") and "never compute" in p
+    cfg = _json.loads(p[p.index("{"):p.index("}\n2.") + 1])        # the config.json block is valid JSON
+    assert cfg["source"] == "yfinance" and cfg["codes"] == ["AAPL.US"] and cfg["warmup_bars"] == 220
+    assert cfg["validation"] == {"walk_forward": {"n_windows": 3}} and cfg["position_adjustment"] == "hold"
+    years = (date.fromisoformat(cfg["end_date"]) - date.fromisoformat(cfg["start_date"])).days / 365.25
+    assert 5.5 < years < 6.2                                          # 5 years + warm-up
     monkeypatch.setenv("GD_VIBE_NEWS", "1")
     assert "news headlines" in stages.vibe_prompt_fast("AAPL", "x")
 
@@ -179,5 +186,18 @@ def test_vibe_runs_with_its_own_python_first_on_path(monkeypatch, tmp_path):
 
 def test_fast_prompt_uses_builtin_backtest():
     p = stages.vibe_prompt_fast("AAPL", "PLAN")
-    assert "`backtest` tool" in p and '"walk_forward": {"n_windows": 3}' in p and "Do NOT write your own backtest" in p
-    assert "embargo" in p and "Leave an embargo gap" not in p      # built-in walk-forward instead of a hand-made one
+    assert "`backtest` tool" in p and "class SignalEngine" in p and "def generate(self, data_map" in p
+    assert "do NOT shift" in p and "Do NOT write your own backtest" in p and "do not load skills" in p
+    assert "Leave an embargo gap" not in p
+
+
+def test_vibe_codes():
+    assert stages.vibe_codes("aapl") == ("AAPL.US", "yfinance")
+    assert stages.vibe_codes("BTCUSDT") == ("BTC-USDT", "okx")
+    assert stages.vibe_codes("700.HK") == ("700.HK", "auto")
+
+
+def test_has_metrics_reads_tables():
+    table = "| Strategy | CAGR | Sharpe | Max DD | Trades |\n|---|---|---|---|---|\n| pullback | 12.1% | 0.84 | -18.2% | 41 |"
+    assert stages.has_metrics(table)
+    assert not stages.has_metrics("| Strategy | CAGR | Sharpe |\n|---|---|---|\n| pullback | n/a | n/a |")
