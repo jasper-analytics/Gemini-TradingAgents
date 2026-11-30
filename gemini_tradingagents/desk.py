@@ -209,12 +209,13 @@ def run(llm, sym, out_dir, capital=10_000, dry_run=False, only=None, deep=False,
             order.update(trail_atr=ta, trail_amount=round(ta * m["atr14"], 2), max_hold_days=verdict.get("max_hold_days"),
                          strategy=verdict.get("strategy"))
     shadows = shadow_candidates(final, order, verdict, backtests, com_txt, m) if not dry_run else []
+    gex_read = map_read(gmap, vol, verdict, order, shadows, backtests, bars, m)
     return {"plan_txt": ptxt, "symbol": sym, "generated": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"), "metrics_txt": mtxt,
             "metrics": {k: m.get(k) for k in ("last_close", "date", "atr14")}, "vol": vol, "vol_txt": vtxt, "stages": st, "judge": verdict, "judge_engine": engine, "calc": calc,
             "rules": {"verdict": rv, "reasons": rreasons, "size_factor": factor},
             "laws": {"verdict": lv, "results": lres, "size_factor": lfactor, "numbers": lnums}, "final": final, "order": order,
             "options_map": gmap, "options_stage": gstage, "agents_file": str(agents_file) if agents_file else None,
-            "shadows": shadows}
+            "shadows": shadows, "gex_read": gex_read}
 
 
 def laws_table(r):
@@ -268,6 +269,9 @@ Computed in Python:
 
 ## Shadow trades (recorded, not taken)
 {shadow_text(r)}
+
+## GEX/VEX read (observe mode: not given to the judge, changes no verdict)
+{map_read_text(r)}
 
 ## Revisit if (checked daily by `gemini-tradingagents watch`, free)
 {revisit_text(j)}
@@ -329,6 +333,32 @@ def shadow_candidates(final, order, verdict, backtests, committee_text, m):
         except (KeyError, TypeError, ValueError):
             pass
     return out
+
+
+def map_read(gmap, vol, verdict, order, shadows, backtests, bars, m):
+    """Playbook read (observe mode): labels for the trade taken, or for each shadow candidate. Never changes a verdict."""
+    from . import playbook
+    f = (gmap or {}).get("features") if gmap and gmap.get("use") else None
+    names = {b.get("index"): b.get("name") for b in backtests or []}
+    cands = []
+    if order or (str(verdict.get("verdict", "")).startswith("GO") and verdict.get("decision") in ("long", "short")):
+        cands.append({"source": "judge", "side": verdict.get("decision"), "entry": verdict.get("entry"), "stop": verdict.get("stop"),
+                      "name": names.get(verdict.get("strategy")) or ""})
+    else:
+        cands += [{**s, "name": s["source"]} for s in shadows or []]
+    try:
+        return {"structure": playbook.structure(f, vol),
+                "trades": [playbook.read(f, vol, c, bars, m.get("atr14")) for c in cands]}
+    except Exception as e:   # observe-only context: never lose a run over it
+        return {"structure": {"available": False, "vol_state": "n/a"}, "trades": [], "error": str(e)[:160]}
+
+
+def map_read_text(r):
+    from . import playbook
+    g = r.get("gex_read")
+    if not g:
+        return "- not computed"
+    return playbook.text(g["structure"], g["trades"]) + (f"\n- (read error: {g['error']})" if g.get("error") else "")
 
 
 def shadow_text(r):

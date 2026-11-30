@@ -255,6 +255,23 @@ to the map text (seen by Neon and the judge, and shown in the report). No extra 
 
 The reader is told explicitly that a cell's sign is its printed minus sign, never its colour.
 
+## GEX/VEX read (observe mode)
+
+Each run adds a "GEX/VEX read" section to the report, computed in Python (`playbook.py`) from the map features and
+the volatility state, for the trade taken or, on a NO-GO, for each shadow candidate:
+
+- volatility state and **phase** of the dealer loop (calm, stress, capitulation, exhaustion, vol crush);
+- **configuration** and **alignment** (+GEX/+VEX, -GEX/-VEX, +GEX/-VEX, -GEX/+VEX, or VEX dominant);
+- the **VEX read** (support or rug risk below spot, melting or thickening resistance above) given the vol direction;
+- **strategy fit** (supported / neutral / caution / against) by strategy type (dip-buy, trend, other);
+- **playbook tag**: A pit reversal, B shelf drift, C polarity pullback, D panic bounce, or none;
+- **size tier** (speculative / reduced / standard / aggressive) and **reward in R to the next significant node**;
+- **warnings** (rug risk, vol-spike override, sitting on a rug, trap configuration, chase, dormant King, earnings,
+  post-expiry) and **revisit-if** levels.
+
+**Observe mode:** the read is not given to the judge and changes no verdict. Labels become size factors, vetoes or GO
+reasons only after `score` shows they help on your tickers.
+
 ## Daily routine: `watch` (free), full runs only when it matters
 
 A full run costs about $2, most of it Neon's research, which changes little from day to day. Each real run now saves
