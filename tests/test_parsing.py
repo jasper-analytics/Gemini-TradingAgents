@@ -47,3 +47,24 @@ def test_cli_out_flag_before_a_command(tmp_path, capsys):
     from gemini_tradingagents import cli
     assert cli.main(["--out", str(tmp_path), "score"]) == 0
     assert "No GO calls" in capsys.readouterr().out
+
+
+def test_plan_found_after_stray_braces():
+    from gemini_tradingagents.brain import _json_tail
+    plan = '{"direction": "long", "strategies": [{"name": "a", "rules": "b"}], "invalidation": "x"}'
+    assert _json_tail("Each strategy is a {name, rules} pair. Fee {5 bps}.\n```json\n" + plan + "\n```")["direction"] == "long"
+    assert _json_tail('Draft: {"strategies": []}\nFinal:\n' + plan)["invalidation"] == "x"   # the last plan wins
+    assert _json_tail("no plan here {oops}") is None
+
+
+def test_fallback_says_why(monkeypatch):
+    import json
+    from gemini_tradingagents import brain, stages
+    monkeypatch.setattr(stages, "trading_agents_raw", lambda q, dry_run=False: {
+        "stage": "TradingAgents", "status": "ok", "model": "m", "command": "", "output": "long essay, no json", "stderr": ""})
+
+    class LLM:
+        def ask(self, *a, **k):
+            return json.dumps({"direction": "long", "thesis": "t", "strategies": [{"name": "s", "rules": "r"}], "invalidation": "i"})
+    plan, stage = brain.think(LLM(), "AAPL", "snapshot")
+    assert stage["status"] == "ok (direct Gemini)" and "no JSON plan" in stage["stderr"] and "long essay" in stage["stderr"]

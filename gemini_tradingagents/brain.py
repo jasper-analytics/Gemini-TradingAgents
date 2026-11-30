@@ -40,14 +40,20 @@ strategies (list of {{name, rules}}), key_risks (list), invalidation."""
 
 
 def _json_tail(text):
-    m = re.findall(r"\{.*\}", text or "", flags=re.S)
-    for cand in reversed(m):
+    """The last JSON object in the answer that has a "strategies" key. Each "{" is tried as the start of an object, from
+    the end backwards; the old greedy regex ran from the FIRST "{" to the last "}", so a single brace earlier in the
+    answer (e.g. "a {name, rules} pair") made the plan unreadable and Neon fell back to direct Gemini."""
+    t = text or ""
+    dec = json.JSONDecoder()
+    i = t.rfind("{")
+    while i != -1:
         try:
-            j = json.loads(cand)
+            j, _ = dec.raw_decode(t, i)
             if isinstance(j, dict) and "strategies" in j:
                 return j
         except json.JSONDecodeError:
-            continue
+            pass
+        i = t.rfind("{", 0, i)
     return None
 
 
@@ -60,6 +66,11 @@ def think(llm, sym, snapshot, dry_run=False):
         plan["source"] = "TradingAgents on " + model_for("strategist")
         return plan, ta
     stage = {**ta, "stage": "Neon brain (TradingAgents not available)" if ta["status"] in ("not available", "not installed") else ta["stage"]}
+    if ta["status"] == "ok":   # TradingAgents answered but no plan could be read: say so, keep the end of its answer
+        stage["stderr"] = ("TradingAgents finished but its answer had no JSON plan with a 'strategies' key; "
+                           "end of its answer:\n" + (ta.get("output") or "")[-1500:])
+    elif ta["status"] not in ("not available", "not installed", "dry-run"):
+        stage["stderr"] = f"TradingAgents status: {ta['status']}\n" + (ta.get("stderr") or "")
     try:
         text = llm.ask("brain", model_for("strategist"), "You are the lead analyst of a trading desk.", q, schema=PLAN_SCHEMA)
         plan = parse_json(text)
