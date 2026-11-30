@@ -225,3 +225,40 @@ def test_one_reader_call_per_image_and_notes_need_none(monkeypatch, tmp_path):
     r = options_map.check({"maps": [], "cells": [], "gamma_regime": "unclear", "read_confidence": "high",
                            "user_notes": "call wall 365", "images": 0}, "AAPL", 358.54, now=MON_SGT_0117)
     assert r["use"] and "call wall 365" in options_map.as_text(r)               # notes alone are passed on verbatim
+
+
+def test_ticker_labels_match():
+    assert options_map._norm_ticker("MSFT US EQUITY") == "MSFT" and options_map._norm_ticker("$msft") == "MSFT"
+    assert options_map._norm_ticker("MSFT.US") == "MSFT" and options_map._norm_ticker("SPX") == "SPX"
+    read = {"maps": [{"kind": "VEX", "ticker": "MSFT US EQUITY", "as_of": "2026-11-27T12:59:59-05:00", "spot": 492.85}],
+            "cells": [{"kind": "VEX", "expiry": "2026-12-18", "strike": 520, "value_k": 405050}],
+            "gamma_regime": "unclear", "read_confidence": "high"}
+    r = options_map.check(read, "MSFT", 492.85, now=MON_SGT_0117, last_bar_date="2026-11-27")
+    assert not any("map is for" in w for w in r["warnings"])
+
+
+def test_empty_gex_map_is_flagged_when_vex_has_numbers():
+    """MSFT 2026-11-30: the GEX read returned no cells but the run said 'used' because VEX had numbers."""
+    read = {"maps": [{"kind": "GEX", "ticker": "MSFT"}, {"kind": "VEX", "ticker": "MSFT", "as_of": "2026-11-27T12:59:59-05:00"}],
+            "cells": [{"kind": "VEX", "expiry": "2026-12-18", "strike": 520, "value_k": 405050}],
+            "gamma_regime": "unclear", "read_confidence": "high", "images": 2}
+    r = options_map.check(read, "MSFT", 492.85, now=MON_SGT_0117, last_bar_date="2026-11-27")
+    assert r["use"] and any(w.startswith("GEX map: no numbers were read") for w in r["warnings"])
+
+
+def test_empty_read_gets_one_retry(monkeypatch, tmp_path):
+    _patch(monkeypatch, {})
+
+    class RetryLLM(MapLLM):
+        def ask(self, role, model, system, prompt, json_mode=False, schema=None, images=None, max_output_tokens=None):
+            self.calls.append((role, prompt, images))
+            if role == "GEX/VEX reader":
+                return json.dumps({"map": {"kind": "GEX"}, "cells": [], "gamma_regime": "unclear", "read_confidence": "high"})
+            if role == "GEX/VEX reader (retry)":
+                return json.dumps({"map": {"kind": "GEX", "as_of": None}, "gamma_regime": "unclear", "read_confidence": "high",
+                                   "cells": [{"kind": "GEX", "expiry": "2026-01-30", "strike": 125, "value_k": 900}]})
+            return super().ask(role, model, system, prompt, json_mode, schema, images, max_output_tokens)
+    llm = RetryLLM({}, {"verdict": "NO-GO", "decision": "no trade", "reasons": ["r"]})
+    r = desk.run(llm, "TEST", _tmp(), gex={"paths": [_png(tmp_path)], "notes": [], "as_of": None})
+    assert [c[0] for c in llm.calls][:2] == ["GEX/VEX reader", "GEX/VEX reader (retry)"]
+    assert r["options_map"]["computed"]["GEX"]["cells"] == 1

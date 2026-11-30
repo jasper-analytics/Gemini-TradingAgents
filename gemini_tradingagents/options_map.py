@@ -139,6 +139,13 @@ def _parse_time(s, now=None):
     return None
 
 
+def _norm_ticker(t):
+    t = re.sub(r"[$]", "", str(t or "").upper()).strip()
+    t = re.sub(r"\s+(US\s+)?(EQUITY|EQ|STOCK)$", "", t)
+    t = re.sub(r"(\s+US|\.US)$", "", t)
+    return t.strip()
+
+
 def _num(x):
     try:
         return float(x)
@@ -239,8 +246,8 @@ def check(read, sym, last_close, as_of_flag=None, mtimes=(), now=None, last_bar_
             warn.append(f"spot on map {spot:g} is {abs(spot / last_close - 1) * 100:.1f}% from last close {last_close:g} "
                         f"(limit {gap_limit:g}%): wrong ticker, wrong day or a misread; not used")
             break
-    for tk in {(m.get("ticker") or "").upper().replace("$", "").strip() for m in maps} | {(r.get("ticker_on_map") or "").upper().strip()}:
-        if tk and tk != sym.upper():
+    for tk in {_norm_ticker(m.get("ticker")) for m in maps} | {_norm_ticker(r.get("ticker_on_map"))}:
+        if tk and tk != _norm_ticker(sym):
             warn.append(f"map is for {tk}, you are trading {sym.upper()}: levels may need scaling (e.g. SPX is ~10x SPY)")
     # 3. Grid maps: Python computes the levels; the starred cell must be the largest cell copied
     computed = derive(r.get("cells") or [], last_close) if last_close else {}
@@ -278,6 +285,11 @@ def check(read, sym, last_close, as_of_flag=None, mtimes=(), now=None, last_bar_
         r[k] = kept[:3]
     eyeballed = any(r.get(k) is not None for k in ("zero_gamma", "call_wall", "put_wall")) or any(
         r.get(k) for k in ("largest_positive_gex", "largest_negative_gex")) or bool(r.get("vex_bias"))
+    for m in maps:
+        k = m.get("kind")
+        if k in KINDS and k not in computed and r.get("images", 0):
+            warn.append(f"{k} map: no numbers were read from the image, so it is left out (check the screenshot is sharp "
+                        "and shows the whole grid)")
     if r.get("images", 0) and not computed and not eyeballed:
         use = False
         warn.append("the reader returned no numbers or levels from your image(s): not used (see the -gex-read.json file)")
@@ -390,6 +402,18 @@ def read(llm, sym, last_close, paths=(), notes=(), as_of=None, dry_run=False, la
                                      max_output_tokens=int(os.environ.get("GD_READER_MAX_TOKENS", "32768"))))
         except Exception as e:
             return None, {**stage, "status": f"failed on image {n}: not used", "stderr": str(e)[:600]}
+        if not raw.get("dry_run") and not raw.get("cells") and not any(
+                raw.get(k) for k in ("zero_gamma", "call_wall", "put_wall", "largest_positive_gex", "largest_negative_gex", "vex_bias")):
+            try:   # an empty read of a grid map is usually a lapse, not an unreadable image: try once more
+                again = parse_json(llm.ask("GEX/VEX reader (retry)", model, "You copy numbers from options-positioning charts exactly.",
+                                           prompt + "\n\nYour previous answer for this image had no cells. If it is a grid with a "
+                                           "number printed in each cell, copy those cells now.", schema=SCHEMA, images=[img],
+                                           max_output_tokens=int(os.environ.get("GD_READER_MAX_TOKENS", "32768"))))
+                if again.get("cells"):
+                    stage["raw"].append(raw)
+                    raw = again
+            except Exception:
+                pass
         stage["raw"].append(raw)
         if raw.get("dry_run"):
             return None, {**stage, "status": "dry-run", "output": f"{len(images)} image(s), {len(ntext)} characters of notes"}
