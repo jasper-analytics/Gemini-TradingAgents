@@ -101,6 +101,18 @@ carries 60-110K input tokens). Google bills cached input at a lower rate, so rea
 | default | Neon plan, Vibe-Trading 10 steps, Vibe-Trading 4-agent committee, Carbon judge | about $1.50-2.50 |
 | `--deep` | Vibe-Trading 30 steps on 2 years of data, plus the default | several dollars |
 
+Tuning the Vibe-Trading backtest in `.env`:
+
+| Setting | Default | What it does |
+|---|---|---|
+| `GD_VIBE_MAX_ITER_FAST` | 4 | agent steps in `--fast`; if the report says "reached max iterations", raise it (10-20) |
+| `GD_VIBE_MAX_STRATEGIES` | 2 | how many of Neon's strategies Vibe-Trading backtests (the report still shows all of them) |
+| `GD_VIBE_YEARS` | 5 | years of daily history for the backtest, whatever Neon's plan asks |
+| `GD_VIBE_NEWS` | 0 | 1 = also fetch 14 days of headlines (costs steps) |
+| `GD_MODEL_COLLECTOR` | gemini-4-hydrogen | `gemini-3.8-flash` has its own rate limit and is cheaper; use it if Hydrogen returns 429 mid-run |
+
+A Vibe-Trading stage that finishes without any backtest numbers shows `ok (no metrics)`, and the judge treats it as no backtest.
+
 Every report ends with a per-stage token and price table. Set a budget alert on your Google Cloud project
 (Billing > Budgets & alerts) before running it on a schedule.
 

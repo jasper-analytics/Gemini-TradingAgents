@@ -118,3 +118,40 @@ def test_tradingview_script_dry_run_and_template():
     s = pine.render(pine.from_run({"symbol": "BTC-USD", "final": "NO-GO", "judge": {"verdict": "NO-GO", "decision": "no trade"}, "stages": [], "order": None}))
     assert 'input.string("none", "Side"' in s and 'input.string("NO-GO", "Verdict"' in s and "{{" not in s
     assert (Path(pine.__file__).parent / "pine_template.pine").read_text(encoding="utf-8") == pine.generic()
+
+
+def test_vibe_gets_top_two_strategies_and_honest_status(monkeypatch):
+    seen = {}
+    _patch(monkeypatch, seen)
+    three = {**PLAN, "strategies": [{"name": "first", "rules": "a"}, {"name": "second", "rules": "b"}, {"name": "third", "rules": "c"}]}
+
+    class ThreePlans(FakeLLM):
+        def ask(self, role, *a, **k):
+            return json.dumps(three) if role == "brain" else super().ask(role, *a, **k)
+    r = desk.run(ThreePlans({"verdict": "NO-GO", "decision": "no trade", "reasons": ["r"]}), "TEST", _tmp())
+    assert "first" in seen["vibe_plan"] and "second" in seen["vibe_plan"] and "third" not in seen["vibe_plan"]
+    assert "third" in r["plan_txt"]                                       # the report still shows Neon's full plan
+
+
+def test_has_metrics():
+    assert stages.has_metrics("Backtest metrics (artifacts/metrics.csv):\nsharpe,0.6")
+    assert stages.has_metrics("| sma | Sharpe 0.64 | CAGR 12.1% | trades: 56 |")
+    assert not stages.has_metrics("All unverified figures were redacted after review.")
+    assert not stages.has_metrics("Sharpe n/a, CAGR n/a")
+
+
+def test_no_metrics_status(monkeypatch):
+    monkeypatch.setattr(stages, "_run", lambda *a, **k: {"stage": "Vibe-Trading", "status": "ok", "command": "c", "output": "{}", "stderr": ""})
+    monkeypatch.setattr(stages, "_vibe_answer", lambda out, since: "Figures redacted: unverified.")
+    monkeypatch.setattr(stages, "vibe_usage", lambda since: {})
+    assert stages.vibe_trading("AAPL", plan="p")["status"] == "ok (no metrics)"
+    monkeypatch.setattr(stages, "_vibe_answer", lambda out, since: "Sharpe 0.64, CAGR 0.12, trades 56")
+    assert stages.vibe_trading("AAPL", plan="p")["status"] == "ok"
+
+
+def test_fast_prompt_years_and_news(monkeypatch):
+    monkeypatch.setenv("GD_VIBE_YEARS", "5")
+    p = stages.vibe_prompt_fast("AAPL", "PLAN TEXT")
+    assert "Load 5 years" in p and "Do not fetch news" in p and p.endswith("PLAN TEXT") and "never compute" in p
+    monkeypatch.setenv("GD_VIBE_NEWS", "1")
+    assert "news headlines" in stages.vibe_prompt_fast("AAPL", "x")

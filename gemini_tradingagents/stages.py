@@ -8,6 +8,7 @@
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 from datetime import date, timedelta
@@ -61,12 +62,23 @@ def _run(name, cmd, env_extra, dry_run, cwd=None):
 # 1. Hydrogen -> Vibe-Trading -------------------------------------------------------------------------
 # Purged walk-forward (idea from the Kaggle Jane Street Market Prediction solutions; no code copied)
 EMBARGO = ("Leave an embargo gap of at least max(longest lookback, holding period) bars between every train and test window, and report: the embargo in bars, the longest lookback in bars, the holding period in bars, the last out-of-sample date, and the return of the recent half vs the older half of the test period. ")
-VIBE_PROMPT_FAST = ("Data pack for {sym}, keep it short. Load 2 years of daily prices; report last close, 20/60/250-day "
-                    "returns, volatility and max drawdown. Backtest buy-and-hold plus the strategies in the PLAN below, with "
-                    "fees, on those 2 years only, even if the PLAN asks for a longer history (say so in your answer), and run "
-                    "a walk-forward check (3 windows). If you run short of steps, skip the news, never the walk-forward. " + EMBARGO + "Report CAGR, Sharpe, max drawdown and trade count for "
-                    "each. List up to 5 news headlines from the last 14 days with date and URL. Source and as-of date for "
-                    "every number; only numbers your tools returned. Under 400 words.\n\nPLAN (from the desk's lead analyst)\n{plan}")
+def vibe_prompt_fast(sym, plan):
+    """Short data pack + backtest. Built to finish inside GD_VIBE_MAX_ITER_FAST steps: a fixed history length, at most
+    GD_VIBE_MAX_STRATEGIES strategies (desk.py trims the plan), news only with GD_VIBE_NEWS=1, metrics copied from tools."""
+    years = int(os.environ.get("GD_VIBE_YEARS", "5"))
+    news = os.environ.get("GD_VIBE_NEWS", "0") == "1"
+    return (f"Data pack for {sym}, keep it short. Load {years} years of daily prices; report last close, 20/60/250-day "
+            "returns, volatility and max drawdown. Backtest buy-and-hold plus the strategies in the PLAN below, with fees, "
+            f"on those {years} years only, even if the PLAN asks for a longer history (say so in your answer), and run a "
+            "walk-forward check (3 windows). " + EMBARGO +
+            "Report CAGR, Sharpe, max drawdown and trade count for each strategy as a table. Copy every metric exactly "
+            "from the backtest tool's output; never compute, round or estimate a number yourself, and if a metric is not "
+            "in the tool output write n/a. "
+            + ("List up to 5 news headlines from the last 14 days with date and URL; skip them if you run short of steps, "
+               "never the walk-forward. " if news else "Do not fetch news. ")
+            + "Source and as-of date for every number. Under 400 words.\n\nPLAN (from the desk's lead analyst)\n" + plan)
+
+
 VIBE_PROMPT = ("Build a data pack for {sym}. 1) Load 2 years of daily prices; report last close, 20/60/250-day returns, "
                "volatility, max drawdown. 2) Load the latest financial statements and key ratios (revenue, margins, EPS, "
                "debt, free cash flow) if the asset has them. 3) List news headlines from the last 14 days with date and URL. "
@@ -147,11 +159,20 @@ def vibe_usage(since):
     return tot
 
 
+_METRIC = re.compile(r"(sharpe|cagr|max(imum)?[ _]?drawdown|trades?|win[ _]?rate)[^\n0-9-]{0,40}-?\d+(\.\d+)?", re.I)
+
+
+def has_metrics(text):
+    """True if the backtest answer carries real numbers: Vibe's metrics.csv, or at least two metric-number pairs."""
+    t = text or ""
+    return "artifacts/metrics.csv" in t or len(_METRIC.findall(t)) >= 2
+
+
 def vibe_trading(sym, dry_run=False, deep=False, plan="(no plan: test a 20/50 SMA crossover)", iters=None):
     import time
     since = time.time() - 1
     iters = str(iters or os.environ.get("GD_VIBE_MAX_ITER", "30" if deep else "10"))
-    prompt = (VIBE_PROMPT if deep else VIBE_PROMPT_FAST).format(sym=sym, plan=plan)
+    prompt = VIBE_PROMPT.format(sym=sym, plan=plan) if deep else vibe_prompt_fast(sym, plan)
     cmd = [vibe_exe(), "--no-rich", "-p", prompt, "--max-iter", iters, "--json"]
     env = {"LANGCHAIN_PROVIDER": "gemini", "LANGCHAIN_MODEL_NAME": model_for("collector"), "GEMINI_API_KEY": _key(),
            "VIBE_TRADING_HOME": str(vibe_home())}
@@ -160,6 +181,8 @@ def vibe_trading(sym, dry_run=False, deep=False, plan="(no plan: test a 20/50 SM
     if not dry_run:
         r["output"] = (_vibe_answer(r["output"], since) or r["output"])[-KEEP:]
         r["usage"] = vibe_usage(since)
+        if r["status"] == "ok" and not has_metrics(r["output"]):
+            r["status"] = "ok (no metrics)"   # finished, but no backtest numbers came back: not evidence
     return r
 
 

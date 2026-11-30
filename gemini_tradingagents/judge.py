@@ -46,7 +46,8 @@ Trading laws (checked again in Python after you; a missing field means NO-GO):
 - Take only the risks you are paid for: list them in `paid_risks`; anything else that could hit the trade (earnings,
   macro event, unlock, gap risk) goes in `unpaid_risks`. Each unpaid risk halves the size.
 - Data discipline: a backtest with under 30 trades, no costs, no out-of-sample or walk-forward window, or signals that
-  use the same bar they trade, is not evidence. Say so in `reasons`.
+  use the same bar they trade, is not evidence. Say so in `reasons`. A stage whose status is "ok (no metrics)" finished
+  without any backtest numbers: treat it as no backtest at all.
 - What never happened can still happen: prefer liquid assets and stops that survive a gap.
 - Copy from the backtest output, or null if it is not there (never invent): `oos_end` (last out-of-sample date,
   YYYY-MM-DD), `backtest_recent_return` and `backtest_older_return` (return of the recent and the older half, as

@@ -71,10 +71,10 @@ def think(llm, sym, snapshot, dry_run=False):
         return dict(DEFAULT_PLAN), {**stage, "status": "failed: default plan used", "output": "", "stderr": str(e)[:600]}
 
 
-def plan_text(plan):
+def plan_text(plan, max_strategies=3):
     lines = [f"Direction: {plan.get('direction')} · horizon {plan.get('horizon', 'n/a')} · source: {plan.get('source', 'n/a')}",
              f"Thesis: {plan.get('thesis', '')}", "Strategies to backtest:"]
-    lines += [f"- {s.get('name', '?')}: {s.get('rules', '')}" for s in plan.get("strategies", [])[:3]]
+    lines += [f"- {s.get('name', '?')}: {s.get('rules', '')}" for s in plan.get("strategies", [])[:max_strategies]]
     if plan.get("key_risks"):
         lines.append("Key risks: " + "; ".join(plan["key_risks"][:5]))
     lines.append(f"Proven wrong if: {plan.get('invalidation', 'n/a')}")

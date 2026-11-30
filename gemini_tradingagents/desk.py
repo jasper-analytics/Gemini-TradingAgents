@@ -114,7 +114,9 @@ def run(llm, sym, out_dir, capital=10_000, dry_run=False, only=None, deep=False,
     from concurrent.futures import ThreadPoolExecutor
     iters = os.environ.get("GD_VIBE_MAX_ITER_FAST", "4") if fast else None
     with ThreadPoolExecutor(2) as ex:
-        f_vibe = ex.submit(stages.vibe_trading, sym, dry_run, deep, ptxt, iters) if "vibe" in todo else None
+        # Vibe backtests only Neon's first GD_VIBE_MAX_STRATEGIES strategies (default 2) so it can finish its steps
+        vplan = brain.plan_text(plan, int(os.environ.get("GD_VIBE_MAX_STRATEGIES", "2")))
+        f_vibe = ex.submit(stages.vibe_trading, sym, dry_run, deep, vplan, iters) if "vibe" in todo else None
         f_com = ex.submit(stages.committee, sym, dry_run) if "committee" in todo and not fast else None
         vibe = f_vibe.result() if f_vibe else {"stage": "Vibe-Trading", "status": "not run", "output": "", "model": ""}
         com = f_com.result() if f_com else None
@@ -186,7 +188,11 @@ Command: `{s['command'] or '(not run)'}`
 
 ```
 {(s['output'] or s.get('stderr') or '(no output)')[:6000]}
-```""")
+```""" + (f"""
+Error output ({s['status']}):
+```
+{s['stderr'][-2000:]}
+```""" if s.get("output") and s.get("stderr") and s["status"] != "ok" else ""))
     return f"""# {r['symbol']} · gemini-tradingagents
 
 {r['generated']}. Research and paper trading only. Not financial advice.
