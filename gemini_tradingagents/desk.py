@@ -298,6 +298,18 @@ def options_section(r):
         "\n\nThis map was NOT passed to Neon or the judge.")
 
 
+def run_cost(r, usage_rows):
+    """List-price cost of a run: the tools' own token counts plus the direct Gemini calls."""
+    from .roles import PRICES
+    total = sum(row[4] for row in usage_rows)
+    for s in r.get("stages", []):
+        u = s.get("usage")
+        if u:
+            pin, pout = PRICES.get(s.get("model", ""), (0, 0))
+            total += u.get("input_tokens", 0) / 1e6 * pin + u.get("output_tokens", 0) / 1e6 * pout
+    return total
+
+
 def price_note():
     from .roles import PRICES
     return "; ".join(f"{m} ${p[0]:g}/${p[1]:g}" for m, p in PRICES.items())

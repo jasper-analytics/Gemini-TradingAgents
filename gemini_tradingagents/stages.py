@@ -132,12 +132,11 @@ def vibe_prompt_fast(sym, plan):
             "Use only write_file, bash and backtest. Do NOT write your own backtest, walk-forward or metric code. If "
             "the PLAN asks for a longer history, a train/test split or an embargo, the built-in walk-forward above "
             "replaces it: say so.\n\n"
-            "Answer with one table: for each strategy and for the engine's benchmark (buy-and-hold), CAGR, Sharpe, max "
-            "drawdown, trade count, walk-forward profitable windows and consistency rate, plus the backtest period. "
-            "Copy every number exactly from the backtest tool's output; never compute, round or estimate a number, "
-            "and write n/a when it is not there. "
+            "Do NOT report any numbers and do not inspect or summarise results with bash: the desk reads every metric "
+            "straight from the engine's files. When both backtests have run, answer with one line: DONE s1 s2 "
+            "(or name the strategy that failed and the error). "
             + ("Then list up to 5 news headlines from the last 14 days with date and URL. " if news else "No news. ")
-            + "Under 300 words.\n\nPLAN (from the desk's lead analyst)\n" + plan)
+            + "\n\nPLAN (from the desk's lead analyst)\n" + plan)
 
 
 VIBE_PROMPT = ("Build a data pack for {sym}. 1) Load 2 years of daily prices; report last close, 20/60/250-day returns, "
@@ -377,7 +376,29 @@ def _vibe_answer(stdout, since, names=()):
             if text.strip():
                 break
     summary = backtest_summary(run_dir, names) if run_dir else ""
-    return "\n\n".join(x for x in (summary, text.strip() and "Vibe-Trading's own answer:\n" + text.strip()) if x)
+    text = text.strip()
+    limit = int(os.environ.get("GD_VIBE_ANSWER_CHARS", "600"))
+    if summary and len(text) > limit:
+        # its own write-up can quote numbers that are in no engine file (AMD 2026-11-30: +889% for a strategy whose
+        # engine files show +80%); with the engine numbers above, the committee and judge do not get it
+        text = (f"(Vibe-Trading's own {len(text):,}-character write-up is left out here: the figures above come from the "
+                "engine's files. It is kept in full in the -agents.md file.)")
+    return "\n\n".join(x for x in (summary, text and "Vibe-Trading's own answer:\n" + text) if x)
+
+
+def vibe_full_text(stdout, since, names=()):
+    """Summary plus Vibe's complete answer, for the -agents.md file."""
+    run_id = None
+    for line in reversed((stdout or "").strip().splitlines()):
+        try:
+            run_id = json.loads(line).get("run_id")
+            break
+        except (json.JSONDecodeError, AttributeError):
+            continue
+    text = _vibe_trace_answer(run_id) if run_id else ""
+    run_dir = _vibe_run_dir(stdout)
+    summary = backtest_summary(run_dir, names) if run_dir else ""
+    return "\n\n".join(x for x in (summary, text.strip() and "Vibe-Trading's own answer (complete):\n" + text.strip()) if x)
 
 
 def vibe_usage(since):
@@ -430,7 +451,9 @@ def vibe_trading(sym, dry_run=False, deep=False, plan="(no plan: test a 20/50 SM
     if not dry_run:
         run_dir = _vibe_run_dir(r["output"])
         r["backtests"] = backtest_records(run_dir, names) if run_dir else []
-        r["output"] = (_vibe_answer(r["output"], since, names) or r["output"])[-KEEP:]
+        raw = r["output"]
+        r["output"] = (_vibe_answer(raw, since, names) or raw)[-KEEP:]
+        r["full_output"] = vibe_full_text(raw, since, names) or r["output"]
         r["usage"] = vibe_usage(since)
         if r["status"] == "ok" and not has_metrics(r["output"]):
             r["status"] = "ok (no metrics)"   # finished, but no backtest numbers came back: not evidence

@@ -242,3 +242,19 @@ def test_star_outside_copied_range_is_noted_not_flagged():
     assert r["read_confidence"] == "high" and r["use"]
     assert any("outside the copied range" in w and "not checked" in w for w in r["warnings"])
     assert not any("may be incomplete" in w for w in r["warnings"])
+
+
+
+def test_long_vibe_writeup_is_withheld_when_engine_numbers_exist(tmp_path, monkeypatch):
+    """AMD 2026-11-30: Vibe's write-up said +889% for a strategy whose engine files show +80.4%."""
+    run_dir = tmp_path / "runs" / "r8"
+    _art(run_dir / "s1", "0.061,-0.466,0.35,0.804,68,0.676,1.18,8.5,0.228,59.91,-0.654,-59.106,-0.95")
+    essay = "## Executive Summary\nStrategy 1 Total Return +889.54% ... " + "x" * 2000
+    monkeypatch.setattr(stages, "_vibe_trace_answer", lambda run_id: essay)
+    stdout = json.dumps({"status": "success", "run_id": "r8", "run_dir": str(run_dir), "reason": ""})
+    out = stages._vibe_answer(stdout, time.time(), ("RSI dip",))
+    assert "total return +80.4%" in out and "+889.54%" not in out and "left out here" in out
+    full = stages.vibe_full_text(stdout, time.time(), ("RSI dip",))
+    assert "+889.54%" in full and "total return +80.4%" in full          # kept in full for the -agents.md file
+    monkeypatch.setattr(stages, "_vibe_trace_answer", lambda run_id: "DONE s1 s2")
+    assert stages._vibe_answer(stdout, time.time(), ("RSI dip",)).endswith("DONE s1 s2")

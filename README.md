@@ -116,7 +116,7 @@ A Vibe-Trading stage that finishes without any backtest numbers shows `ok (no me
 
 In `--fast` (and default) runs Vibe-Trading gets a self-contained backtest brief: a ready `config.json` for the ticker (5 years plus a 220-bar warm-up, 5 bps fees, `yfinance` for US stocks, `okx` for `...USDT`), the `SignalEngine` contract, and three allowed tools (write the files, syntax-check, `backtest`). It skips the price summary the desk already computes in Python, runs with its own Python first on PATH, and uses the engine's built-in walk-forward (3 consecutive windows, checked for consistency). That walk-forward has no train/test split or embargo, so rule 15 (purged walk-forward) halves the size of any GO from these runs; `--deep` still asks for the purged version.
 
-Every report ends with a per-stage token and price table. Set a budget alert on your Google Cloud project
+Every report ends with a per-stage token and price table, and the terminal prints the run's total at list price, with a warning above `GD_RUN_COST_ALERT` (default $5). Vibe-Trading is asked to run the backtests and reply `DONE`, not to report figures: Python reads every number from the engine's files, and a long Vibe write-up is kept only in `-agents.md` (`GD_VIBE_ANSWER_CHARS`, default 600), because on AMD it quoted +889% for a strategy whose engine files showed +80%. Set a budget alert on your Google Cloud project
 (Billing > Budgets & alerts) before running it on a schedule.
 
 ## Hard rules

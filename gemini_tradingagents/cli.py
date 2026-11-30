@@ -129,6 +129,12 @@ def main(argv=None):
             print(f"{o['side'].upper()} {o['qty']} {o['symbol']} · entry {o['entry']} · stop {o['stop']} · {ex}")
         print(f"Report: {path}")
         if not args.dry_run:
+            from .desk import run_cost
+            cost = run_cost(r, llm.usage.rows)
+            alert = float(os.environ.get("GD_RUN_COST_ALERT", "5"))
+            print(f"Run cost (list price, before cache discounts): ${cost:.2f}"
+                  + (f"   ! above GD_RUN_COST_ALERT ${alert:.2f}: check the Cost table in the report" if cost > alert else ""))
+        if not args.dry_run:
             from .laws import journal
             journal(out / "journal.csv", r)
         from .pine import write as write_pine

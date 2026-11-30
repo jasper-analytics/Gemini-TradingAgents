@@ -154,7 +154,7 @@ def test_fast_prompt_years_and_news(monkeypatch):
     from datetime import date
     monkeypatch.setenv("GD_VIBE_YEARS", "5")
     p = stages.vibe_prompt_fast("AAPL", "PLAN TEXT")
-    assert "No news." in p and p.endswith("PLAN TEXT") and "never compute" in p
+    assert "No news." in p and p.endswith("PLAN TEXT") and "Do NOT report any numbers" in p and "DONE s1 s2" in p
     cfg = _json.loads(p[p.index("{"):p.index("}\n2.") + 1])        # the config.json block is valid JSON
     assert cfg["source"] == "yfinance" and cfg["codes"] == ["AAPL.US"] and cfg["warmup_bars"] == 220
     assert cfg["validation"] == {"walk_forward": {"n_windows": 3}} and cfg["position_adjustment"] == "hold"
@@ -242,3 +242,11 @@ def test_full_agent_outputs_saved(monkeypatch):
     text = open(r["agents_file"], encoding="utf-8").read()
     assert len(text) > len(long_text) and "## committee" in text
     assert os.path.basename(r["agents_file"]) in desk.report_md(r, "")
+
+
+
+def test_run_cost_adds_tools_and_direct_calls():
+    r = {"stages": [{"model": "gemini-4-neon", "usage": {"input_tokens": 1_000_000, "output_tokens": 100_000}},
+                    {"model": "gemini-3.8-flash", "usage": {"input_tokens": 2_000_000, "output_tokens": 0}}]}
+    rows = [("judge", "gemini-4-carbon", 0, 0, 0.25, 1.0)]
+    assert abs(desk.run_cost(r, rows) - (3.0 + 1.5 + 1.5 + 0.25)) < 1e-9
