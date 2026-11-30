@@ -207,3 +207,38 @@ def test_brief_and_neon_share_the_same_setup(monkeypatch):
     brain.think(LLM(), "AAPL", "snap")
     q = " ".join(seen["q"].split())
     assert "10 years of daily bars, 10 bps per side in costs" in q and "do not ask for other fees" in q
+
+
+def test_sec_facts_label_quarter_and_year_to_date(monkeypatch):
+    """Alphabet's 10-Q 'Q3' revenue of 357.3B is the 9-month total; the 3-month quarter must be told apart."""
+    from gemini_tradingagents import data
+    monkeypatch.setenv("SEC_USER_AGENT", "t t@example.com")
+    rev = [{"start": "2026-01-01", "end": "2026-09-30", "fp": "Q3", "form": "10-Q", "val": 357269000000},
+           {"start": "2026-07-01", "end": "2026-09-30", "fp": "Q3", "form": "10-Q", "val": 127000000000},
+           {"start": "2025-01-01", "end": "2025-12-31", "fp": "FY", "form": "10-K", "val": 402836000000}]
+    old = [{"start": "2025-01-01", "end": "2025-03-31", "fp": "Q1", "form": "10-Q", "val": 90234000000}]
+    facts = {"entityName": "Alphabet Inc.", "facts": {"us-gaap": {
+        "Revenues": {"units": {"USD": rev}},
+        "RevenueFromContractWithCustomerExcludingAssessedTax": {"units": {"USD": old}},
+        "LongTermDebt": {"units": {"USD": [{"end": "2025-12-31", "fp": "FY", "form": "10-K", "val": 49085000000}]}}}}}
+    monkeypatch.setattr(data, "_get", lambda url, ua=None, timeout=30: {"0": {"ticker": "GOOG", "cik_str": 1652044}} if "company_tickers" in url else facts)
+    monkeypatch.setattr(data.time, "sleep", lambda s: None)
+    out = data.sec_facts("GOOG")
+    assert "2026-09-30 Q3 9M 357,269,000,000" in out and "2026-09-30 Q3 3M 127,000,000,000" in out
+    assert "2025-12-31 FY 402,836,000,000" in out
+    assert "RevenueFromContractWithCustomer" not in out               # last filed 18 months before the newest fact
+    assert "LongTermDebt (USD): 2025-12-31 FY 49,085,000,000" in out   # 9 months older than newest: kept
+
+
+def test_star_outside_copied_range_is_noted_not_flagged():
+    from datetime import datetime, timezone
+    from gemini_tradingagents import options_map
+    read = {"maps": [{"kind": "VEX", "ticker": "GOOG", "as_of": "2026-11-27T12:59:59-05:00", "spot": 272.44,
+                      "starred": {"expiry": "2026-12-18", "strike": 375.0, "value_k": -87193.5}}],
+            "cells": [{"kind": "VEX", "expiry": "2026-12-18", "strike": 290, "value_k": 49538.8},
+                      {"kind": "VEX", "expiry": "2026-12-11", "strike": 260, "value_k": 19650.0}],
+            "gamma_regime": "unclear", "read_confidence": "high"}
+    r = options_map.check(read, "GOOG", 272.44, now=datetime(2026, 11, 30, 7, 0, tzinfo=timezone.utc), last_bar_date="2026-11-27")
+    assert r["read_confidence"] == "high" and r["use"]
+    assert any("outside the copied range" in w and "not checked" in w for w in r["warnings"])
+    assert not any("may be incomplete" in w for w in r["warnings"])

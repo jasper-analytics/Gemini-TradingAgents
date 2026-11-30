@@ -11,7 +11,8 @@ the model then reads the levels by eye and the report says so.
 2. Python computes the levels from those numbers: net GEX/VEX per strike across expiries, the biggest positive and
    negative strikes above and below spot, the net value around spot, and the biggest cell per expiry.
 3. Python checks the read:
-   - the starred cell must be the largest cell it copied, or the copy is flagged as incomplete;
+   - the starred cell must be the largest cell it copied, or the copy is flagged as incomplete (a star outside
+     the copied range cannot be checked and is only noted);
    - the map must come from the latest trading session in the price data (a Friday map is still fresh on Monday
      before the open; once Monday's bar exists it is stale), and be under GD_GEX_MAX_AGE_HOURS (default 96) old;
    - spot on the map must be within GD_GEX_MAX_SPOT_GAP_PCT (default 5%) of the last close;
@@ -219,15 +220,23 @@ def check(read, sym, last_close, as_of_flag=None, mtimes=(), now=None, last_bar_
             warn.append(f"map is for {tk}, you are trading {sym.upper()}: levels may need scaling (e.g. SPX is ~10x SPY)")
     # 3. Grid maps: Python computes the levels; the starred cell must be the largest cell copied
     computed = derive(r.get("cells") or [], last_close) if last_close else {}
+    w = float(os.environ.get("GD_GEX_WINDOW_PCT", "10")) / 100
     for m in maps:
         k, star = m.get("kind"), m.get("starred") or {}
-        if k in computed and _num(star.get("value_k")) is not None:
-            king = computed[k]["king"]
-            if abs(king["value_k"] - float(star["value_k"])) > max(1.0, abs(float(star["value_k"])) * 0.01):
-                warn.append(f"{k}: the starred cell ({star.get('strike')}, {star.get('expiry')}, {star['value_k']:,.1f}K) "
-                            f"is not the largest cell copied ({king['strike']:g}, {king['expiry']}, {king['value_k']:,.1f}K): "
-                            "the copy may be incomplete or misread")
-                r["read_confidence"] = "low"
+        sk = _num(star.get("strike"))
+        if k not in computed or _num(star.get("value_k")) is None:
+            continue
+        if sk is not None and last_close and abs(sk / last_close - 1) > w:
+            # the reader only copies strikes within the window, so a star outside it cannot be checked
+            warn.append(f"{k}: the map's largest cell ({sk:g}, {star.get('expiry')}, {float(star['value_k']):,.1f}K) is "
+                        f"{abs(sk / last_close - 1) * 100:.0f}% from spot, outside the copied range (±{w * 100:g}%); not checked")
+            continue
+        king = computed[k]["king"]
+        if abs(king["value_k"] - float(star["value_k"])) > max(1.0, abs(float(star["value_k"])) * 0.01):
+            warn.append(f"{k}: the starred cell ({star.get('strike')}, {star.get('expiry')}, {star['value_k']:,.1f}K) "
+                        f"is not the largest cell copied ({king['strike']:g}, {king['expiry']}, {king['value_k']:,.1f}K): "
+                        "the copy may be incomplete or misread")
+            r["read_confidence"] = "low"
     if computed.get("GEX"):
         ns = computed["GEX"]["near_spot_k"]
         r["gamma_regime"] = "positive" if ns > 0 else "negative" if ns < 0 else "mixed"

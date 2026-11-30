@@ -153,23 +153,40 @@ def sec_facts(ticker):
         return f"SEC: no CIK found for {ticker} (not a US filer, or an ETF)."
     facts = _get(f"https://data.sec.gov/api/xbrl/companyfacts/CIK{int(cik):010d}.json", ua=ua)
     gaap = facts.get("facts", {}).get("us-gaap", {})
-    lines = [f"SEC EDGAR company facts for {facts.get('entityName', ticker)} (CIK {cik}):"]
+    lines = [f"SEC EDGAR company facts for {facts.get('entityName', ticker)} (CIK {cik}). Flows are labelled with the "
+             "months they cover: in a 10-Q, Q3 9M is the year to date and Q3 3M is the quarter alone."]
+    found = {}
     for k in FACT_KEYS:
         if k not in gaap:
             continue
         units = gaap[k]["units"]
         unit = "USD" if "USD" in units else next(iter(units))
-        rows = [r for r in units[unit] if r.get("form") in ("10-K", "10-Q") and r.get("fp")]
-        cutoff = (datetime.now(timezone.utc).date() - timedelta(days=730)).isoformat()
-        if not rows or max(r["end"] for r in rows) < cutoff:
-            continue   # an old tag the company stopped using (e.g. Apple's "Revenues", last filed 2018)
+        rows = [r for r in units[unit] if r.get("form") in ("10-K", "10-Q") and r.get("fp") and r.get("end")]
+        if rows:
+            found[k] = (unit, rows)
+    if not found:
+        return lines[0] + "\n(no recent facts)"
+    newest = max(max(r["end"] for r in rows) for _, rows in found.values())
+    stale = (datetime.fromisoformat(newest) - timedelta(days=400)).date().isoformat()
+    for k, (unit, rows) in found.items():
+        if max(r["end"] for r in rows) < stale:
+            continue   # a tag the company stopped using (Apple's "Revenues" in 2018, Alphabet's contract revenue in 2025)
+
+        def months(r):
+            try:
+                return round((datetime.fromisoformat(r["end"]) - datetime.fromisoformat(r["start"])).days / 30.44)
+            except (KeyError, TypeError, ValueError):
+                return None   # a balance-sheet value at a date
+
         seen, last = set(), []
-        for r in sorted(rows, key=lambda r: (r["end"], r.get("fp") == "FY"), reverse=True):
-            tag = r["end"]   # balance-sheet values repeat under several fiscal periods: one row per date
+        for r in sorted(rows, key=lambda r: (r["end"], months(r) or 0, r.get("fp") == "FY"), reverse=True):
+            mo = months(r)
+            tag = (r["end"], mo)   # one value per date and duration (balance-sheet values repeat under several periods)
             if tag in seen:
                 continue
             seen.add(tag)
-            last.append(f"{r['end']} {r['fp']} {r['val']:,}")
+            label = r["fp"] if mo is None else (r["fp"] if r["fp"] == "FY" and mo >= 11 else f"{r['fp']} {mo}M")
+            last.append(f"{r['end']} {label} {r['val']:,}")
             if len(last) == 8:
                 break
         lines.append(f"- {k} ({unit}): " + "; ".join(last))
