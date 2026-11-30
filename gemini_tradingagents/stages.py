@@ -68,14 +68,18 @@ def vibe_prompt_fast(sym, plan):
     years = int(os.environ.get("GD_VIBE_YEARS", "5"))
     news = os.environ.get("GD_VIBE_NEWS", "0") == "1"
     return (f"Data pack for {sym}, keep it short. Load {years} years of daily prices; report last close, 20/60/250-day "
-            "returns, volatility and max drawdown. Backtest buy-and-hold plus the strategies in the PLAN below, with fees, "
-            f"on those {years} years only, even if the PLAN asks for a longer history (say so in your answer), and run a "
-            "walk-forward check (3 windows). " + EMBARGO +
-            "Report CAGR, Sharpe, max drawdown and trade count for each strategy as a table. Copy every metric exactly "
-            "from the backtest tool's output; never compute, round or estimate a number yourself, and if a metric is not "
-            "in the tool output write n/a. "
-            + ("List up to 5 news headlines from the last 14 days with date and URL; skip them if you run short of steps, "
-               "never the walk-forward. " if news else "Do not fetch news. ")
+            "returns, volatility and max drawdown. Then backtest the strategies in the PLAN below with the built-in "
+            "engine, following the strategy-generate skill: for each strategy write config.json (with fees, "
+            f"{years} years of dates and \"validation\": {{\"walk_forward\": {{\"n_windows\": 3}}}}) and "
+            "code/signal_engine.py, then call the `backtest` tool. Do NOT write your own backtest, walk-forward or metric "
+            "code in bash; use bash only for the skill's syntax check. If the PLAN asks for a longer history, a "
+            "train/test split or an embargo, use the built-in walk-forward instead and say so. "
+            "Report, for buy-and-hold (the engine's benchmark) and each strategy, as a table: CAGR, Sharpe, max drawdown, "
+            "trade count, and the walk-forward profitable windows and consistency rate. Copy every metric exactly from "
+            "the backtest tool's output; never compute, round or estimate a number yourself, and write n/a when a "
+            "metric is not in the tool output. "
+            + ("List up to 5 news headlines from the last 14 days with date and URL; skip them if you run short of steps. "
+               if news else "Do not fetch news. ")
             + "Source and as-of date for every number. Under 400 words.\n\nPLAN (from the desk's lead analyst)\n" + plan)
 
 
@@ -175,7 +179,7 @@ def vibe_trading(sym, dry_run=False, deep=False, plan="(no plan: test a 20/50 SM
     prompt = VIBE_PROMPT.format(sym=sym, plan=plan) if deep else vibe_prompt_fast(sym, plan)
     cmd = [vibe_exe(), "--no-rich", "-p", prompt, "--max-iter", iters, "--json"]
     env = {"LANGCHAIN_PROVIDER": "gemini", "LANGCHAIN_MODEL_NAME": model_for("collector"), "GEMINI_API_KEY": _key(),
-           "VIBE_TRADING_HOME": str(vibe_home())}
+           "VIBE_TRADING_HOME": str(vibe_home()), "PATH": vibe_path()}
     r = _run("Vibe-Trading", cmd, env, dry_run)
     r["model"] = model_for("collector")
     if not dry_run:
@@ -194,7 +198,7 @@ def committee(sym, dry_run=False):
     cmd = [vibe_exe(), "--swarm-run", "investment_committee", json.dumps({"target": sym, "market": market})]
     # bundled presets pin no model, so LANGCHAIN_MODEL_NAME decides what every committee agent runs on
     env = {"LANGCHAIN_PROVIDER": "gemini", "LANGCHAIN_MODEL_NAME": model_for("analyst"), "GEMINI_API_KEY": _key(),
-           "VIBE_TRADING_HOME": str(vibe_home())}
+           "VIBE_TRADING_HOME": str(vibe_home()), "PATH": vibe_path()}
     r = _run("Investment committee (Vibe-Trading)", cmd, env, dry_run)
     r["model"] = model_for("analyst")
     if not dry_run:
@@ -232,6 +236,13 @@ def aihf_exe():
 
 def vibe_exe():
     return tool_exe("vibe", "vibe-trading")
+
+
+def vibe_path():
+    """PATH for Vibe-Trading with its own venv first. Its skills run `python -c ...` through its bash tool; on macOS
+    there is no `python` on the normal PATH, and the system python3 lacks pandas and the backtest engine."""
+    exe = Path(vibe_exe())
+    return (str(exe.parent) + os.pathsep if exe.is_absolute() else "") + os.environ.get("PATH", "")
 
 
 def has_aihf_data():

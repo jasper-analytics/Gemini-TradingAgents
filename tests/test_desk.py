@@ -155,3 +155,29 @@ def test_fast_prompt_years_and_news(monkeypatch):
     assert "Load 5 years" in p and "Do not fetch news" in p and p.endswith("PLAN TEXT") and "never compute" in p
     monkeypatch.setenv("GD_VIBE_NEWS", "1")
     assert "news headlines" in stages.vibe_prompt_fast("AAPL", "x")
+
+
+def test_vibe_runs_with_its_own_python_first_on_path(monkeypatch, tmp_path):
+    """Vibe's skills call `python -c ...` in its bash tool: its own venv (with pandas) must come first on PATH."""
+    import os
+    exe = tmp_path / "bin" / "vibe-trading"
+    monkeypatch.setattr(stages, "vibe_exe", lambda: str(exe))
+    monkeypatch.setenv("PATH", "/usr/bin")
+    seen = {}
+
+    def fake_run(name, cmd, env_extra, dry_run, cwd=None):
+        seen.update(env_extra)
+        return {"stage": name, "status": "ok", "command": "c", "output": "Sharpe 1.0 CAGR 0.1", "stderr": ""}
+    monkeypatch.setattr(stages, "_run", fake_run)
+    monkeypatch.setattr(stages, "_vibe_answer", lambda out, since: out)
+    monkeypatch.setattr(stages, "vibe_usage", lambda since: {})
+    stages.vibe_trading("AAPL", plan="p")
+    assert seen["PATH"] == str(exe.parent) + os.pathsep + "/usr/bin"
+    stages.committee("AAPL")
+    assert seen["PATH"].startswith(str(exe.parent))
+
+
+def test_fast_prompt_uses_builtin_backtest():
+    p = stages.vibe_prompt_fast("AAPL", "PLAN")
+    assert "`backtest` tool" in p and '"walk_forward": {"n_windows": 3}' in p and "Do NOT write your own backtest" in p
+    assert "embargo" in p and "Leave an embargo gap" not in p      # built-in walk-forward instead of a hand-made one
