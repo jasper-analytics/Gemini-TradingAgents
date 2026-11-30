@@ -30,13 +30,14 @@ Free price snapshot computed by Python from Yahoo Finance:
 
 Write the desk's working thesis for the next 2-6 weeks and a TEST PLAN that a backtester will run on daily data.
 First say WHY you would trade at all and what the edge is, in at most five sentences, and who would be on the
-other side of the trade. Then pick 2-3 simple, mechanical strategies that would prove or disprove the thesis (exact rules: indicators, periods,
+other side of the trade. Then pick exactly {n_strat} simple, mechanical strategies, most important first (only {n_strat} will be backtested), that would prove or disprove the thesis (exact rules: indicators, periods,
 entry, exit). Name the key risks and what would prove the thesis wrong. Use only the numbers above or your own tool
 results; do not invent prices.
 Backtests must include fees, at least 30 trades, and a walk-forward window; signals may only use data available
 before the bar they trade.
 End your answer with one JSON object with keys: direction (long|short|neutral), horizon, thesis, edge, other_side,
-strategies (list of {{name, rules}}), key_risks (list), invalidation."""
+strategies (list of {{name, rules}}), key_risks (list), invalidation. Base any quantitative invalidation only on
+the strategies you list."""
 
 
 def _json_tail(text):
@@ -59,7 +60,8 @@ def _json_tail(text):
 
 def think(llm, sym, snapshot, dry_run=False):
     """Returns (plan dict, stage dict for the report)."""
-    q = ASK.format(sym=sym, snapshot=snapshot)
+    import os
+    q = ASK.format(sym=sym, snapshot=snapshot, n_strat=max(1, int(os.environ.get("GD_VIBE_MAX_STRATEGIES", "2"))))
     ta = stages.trading_agents_raw(q, dry_run)
     plan = _json_tail(ta.get("output", "")) if ta["status"] == "ok" else None
     if plan:

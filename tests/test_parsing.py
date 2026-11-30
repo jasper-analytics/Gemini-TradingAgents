@@ -119,3 +119,54 @@ def test_root_copy_of_last_backtest_is_not_a_strategy(tmp_path, monkeypatch):
     other = tmp_path / "runs" / "r4"
     _art(other, s2_row)                                                       # a root file with no s-folders
     assert "unlabelled backtest  [.]" in stages.backtest_summary(other, ("Pullback",))
+
+
+def test_summary_has_period_fees_and_risk_adjusted_buy_and_hold(tmp_path):
+    run_dir = tmp_path / "runs" / "r5"
+    _art(run_dir / "s1", "0.143,-0.156,0.99,0.957,27,0.556,2.48,18.8,0.402,1.4489,-0.334,-0.492,-0.30")
+    (run_dir / "s1" / "config.json").write_text(json.dumps({"commission": 0.0005}), encoding="utf-8")
+    # benchmark doubles over 2 years with one 20% dip
+    lines = ["timestamp,ret,equity,drawdown,benchmark_equity"]
+    from datetime import date, timedelta
+    d0, v = date(2024, 1, 1), 100.0
+    for i in range(505):
+        v = 100 * (2 ** (i / 504)) * (0.8 if 200 <= i < 210 else 1.0)
+        lines.append(f"{(d0 + timedelta(days=round(i * 730.5 / 504))).isoformat()},0,1,0,{v}")
+    (run_dir / "s1" / "artifacts" / "equity.csv").write_text("\n".join(lines), encoding="utf-8")
+    out = stages.backtest_summary(run_dir, ("Donchian",))
+    assert "costs included: commission 5 bps per side" in out
+    import re
+    m = re.search(r"buy-and-hold risk-adjusted \(2024-01-01 to 20\d\d-\d\d-\d\d, 2\.0 years\): CAGR \+([\d.]+)% · Sharpe ([\d.]+) · max drawdown -([\d.]+)%", out)
+    assert m and 40 < float(m.group(1)) < 43 and float(m.group(2)) > 1 and 19 < float(m.group(3)) < 21
+
+
+def test_sec_facts_skip_stale_tags_and_duplicate_dates(monkeypatch):
+    from gemini_tradingagents import data
+    monkeypatch.setenv("SEC_USER_AGENT", "t t@example.com")
+    facts = {"entityName": "Apple Inc.", "facts": {"us-gaap": {
+        "Revenues": {"units": {"USD": [{"end": "2018-09-29", "fp": "FY", "form": "10-K", "val": 265595000000}]}},
+        "LongTermDebt": {"units": {"USD": [
+            {"end": "2026-09-26", "fp": "FY", "form": "10-K", "val": 78114000000},
+            {"end": "2025-09-27", "fp": "FY", "form": "10-K", "val": 90678000000},
+            {"end": "2025-09-27", "fp": "Q1", "form": "10-Q", "val": 90700000000},
+            {"end": "2025-09-27", "fp": "Q2", "form": "10-Q", "val": 90700000000}]}}}}}
+    monkeypatch.setattr(data, "_get", lambda url, ua=None, timeout=30: {"0": {"ticker": "AAPL", "cik_str": 320193}} if "company_tickers" in url else facts)
+    monkeypatch.setattr(data.time, "sleep", lambda s: None)
+    out = data.sec_facts("AAPL")
+    assert "Revenues (USD)" not in out
+    assert "2026-09-26 FY 78,114,000,000; 2025-09-27 FY 90,678,000,000" in out and out.count("2025-09-27") == 1
+
+
+def test_neon_asked_for_as_many_strategies_as_get_tested(monkeypatch):
+    from gemini_tradingagents import brain
+    seen = {}
+    monkeypatch.setattr(stages, "trading_agents_raw", lambda q, dry_run=False: seen.setdefault("q", q) and {
+        "stage": "TradingAgents", "status": "not available", "model": "m", "command": "", "output": "", "stderr": ""})
+    monkeypatch.setenv("GD_VIBE_MAX_STRATEGIES", "2")
+
+    class LLM:
+        def ask(self, *a, **k):
+            return json.dumps({"direction": "long", "thesis": "t", "strategies": [{"name": "s", "rules": "r"}], "invalidation": "i"})
+    brain.think(LLM(), "AAPL", "snap")
+    q = " ".join(seen["q"].split())
+    assert "pick exactly 2 simple, mechanical strategies" in q and "only 2 will be backtested" in q and "only on the strategies you list" in q

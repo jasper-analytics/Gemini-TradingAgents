@@ -229,3 +229,16 @@ def test_sec_facts_reach_neon_and_judge_when_user_agent_set(monkeypatch):
     llm2 = FakeLLM({"verdict": "NO-GO", "decision": "no trade", "reasons": ["r"]})
     desk.run(llm2, "TEST", _tmp())
     assert not any("SEC EDGAR" in c[2] for c in llm2.calls)
+
+
+def test_full_agent_outputs_saved(monkeypatch):
+    import os
+    _patch(monkeypatch, {})
+    long_text = "TA " * 5000
+    monkeypatch.setattr(stages, "committee", lambda sym, dry_run=False: {"stage": "committee", "status": "ok", "model": "m",
+                        "command": "c", "output": long_text[-100:], "full_output": long_text, "stderr": ""})
+    out = _tmp()
+    r = desk.run(FakeLLM({"verdict": "NO-GO", "decision": "no trade", "reasons": ["r"]}), "TEST", out)
+    text = open(r["agents_file"], encoding="utf-8").read()
+    assert len(text) > len(long_text) and "## committee" in text
+    assert os.path.basename(r["agents_file"]) in desk.report_md(r, "")

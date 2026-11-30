@@ -47,7 +47,9 @@ Trading laws (checked again in Python after you; a missing field means NO-GO):
   macro event, unlock, gap risk) goes in `unpaid_risks`. Each unpaid risk halves the size.
 - Data discipline: a backtest with under 30 trades, no costs, no out-of-sample or walk-forward window, or signals that
   use the same bar they trade, is not evidence. Say so in `reasons`. A stage whose status is "ok (no metrics)" finished
-  without any backtest numbers: treat it as no backtest at all.
+  without any backtest numbers: treat it as no backtest at all. When you compare a strategy with buy-and-hold, weigh
+  both total return and risk (Sharpe, max drawdown, time invested); a strategy that is in the market part of the time
+  will usually trail on total return alone.
 - What never happened can still happen: prefer liquid assets and stops that survive a gap.
 - Copy from the backtest output, or null if it is not there (never invent): `oos_end` (last out-of-sample date,
   YYYY-MM-DD), `backtest_recent_return` and `backtest_older_return` (return of the recent and the older half, as

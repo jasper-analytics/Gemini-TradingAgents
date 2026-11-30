@@ -165,6 +165,16 @@ def run(llm, sym, out_dir, capital=10_000, dry_run=False, only=None, deep=False,
         for k in ("quantity", "position_usd", "position_pct_capital"):
             calc[k] *= lfactor
     final = laws.combine(final, lv)
+    full = [f"# {sym} · every agent's full output · {stamp}\n"]
+    for s_ in ([gstage] if gstage else []) + st:
+        full.append(f"## {s_['stage']} · {s_.get('model', '')} · {s_['status']}\n\n"
+                    + (s_.get("full_output") or s_.get("output") or "(no output)")
+                    + (f"\n\n### Error output\n{s_['stderr']}" if s_.get("stderr") else "") + "\n")
+    agents_file = Path(out_dir) / f"{sym}-{stamp}-agents.md"
+    try:
+        agents_file.write_text("\n".join(full), encoding="utf-8")
+    except OSError:
+        agents_file = None
     order = None
     if final in ("GO", "GO SMALLER") and calc:
         order = {"symbol": sym, "side": "buy" if verdict["decision"] == "long" else "sell", "qty": round(calc["quantity"], 6),
@@ -174,7 +184,7 @@ def run(llm, sym, out_dir, capital=10_000, dry_run=False, only=None, deep=False,
             "stages": st, "judge": verdict, "judge_engine": engine, "calc": calc,
             "rules": {"verdict": rv, "reasons": rreasons, "size_factor": factor},
             "laws": {"verdict": lv, "results": lres, "size_factor": lfactor, "numbers": lnums}, "final": final, "order": order,
-            "options_map": gmap, "options_stage": gstage}
+            "options_map": gmap, "options_stage": gstage, "agents_file": str(agents_file) if agents_file else None}
 
 
 def laws_table(r):
@@ -233,6 +243,8 @@ Computed in Python:
 {r['plan_txt']}
 
 ## What each system said (in pipeline order)
+Each section is cut at 6,000 characters; the complete text is in `{Path(r['agents_file']).name if r.get('agents_file') else 'n/a'}`.
+
 """ + "\n\n".join(sec) + f"""
 
 ## Price metrics (Python)

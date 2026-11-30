@@ -13,7 +13,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 UA = "Mozilla/5.0 (gemini-tradingagents research tool)"
 LAST_NAME = {}  # symbol -> company name from the price source
@@ -152,9 +152,12 @@ def sec_facts(ticker):
         units = gaap[k]["units"]
         unit = "USD" if "USD" in units else next(iter(units))
         rows = [r for r in units[unit] if r.get("form") in ("10-K", "10-Q") and r.get("fp")]
+        cutoff = (datetime.now(timezone.utc).date() - timedelta(days=730)).isoformat()
+        if not rows or max(r["end"] for r in rows) < cutoff:
+            continue   # an old tag the company stopped using (e.g. Apple's "Revenues", last filed 2018)
         seen, last = set(), []
-        for r in sorted(rows, key=lambda r: r["end"], reverse=True):
-            tag = (r["end"], r["fp"])
+        for r in sorted(rows, key=lambda r: (r["end"], r.get("fp") == "FY"), reverse=True):
+            tag = r["end"]   # balance-sheet values repeat under several fiscal periods: one row per date
             if tag in seen:
                 continue
             seen.add(tag)

@@ -88,7 +88,7 @@ gemini-tradingagents audit strategy.py --report backtest.txt   # Neon lists bugs
 
 Every run also saves the data pack (`reports/<TICKER>-<time>-datapack.json` and `.md`): Python price metrics from Yahoo Finance with their as-of date, plus Vibe-Trading's prices, fundamentals, news and backtest with sources. The committee, Neon and the judge all work from it.
 
-The report has the final verdict, the hard-rule checks, the judge's reasons and the conflicts it found between the three systems, the position size computed in Python, the target position with Target 1 (1R) and Target 2 (the judge's target, or 2.5R if it gave none), every tool's command and output, and the cost of the direct Gemini calls.
+Each section of the report is cut at 6,000 characters; `reports/<TICKER>-<time>-agents.md` keeps every agent's complete output. The report has the final verdict, the hard-rule checks, the judge's reasons and the conflicts it found between the three systems, the position size computed in Python, the target position with Target 1 (1R) and Target 2 (the judge's target, or 2.5R if it gave none), every tool's command and output, and the cost of the direct Gemini calls.
 
 ## Cost
 
@@ -107,11 +107,11 @@ Tuning the Vibe-Trading backtest in `.env`:
 |---|---|---|
 | `GD_VIBE_MAX_ITER_FAST` | 4 | agent steps in `--fast`; if the report says "reached max iterations", raise it (10-20) |
 | `GD_VIBE_MAX_STRATEGIES` | 2 | how many of Neon's strategies Vibe-Trading backtests (the report still shows all of them) |
-| `GD_VIBE_YEARS` | 5 | years of daily history for the backtest, whatever Neon's plan asks |
+| `GD_VIBE_YEARS` | 10 | years of daily history for the backtest, whatever Neon's plan asks (5 years left a breakout strategy at 27 trades, under the 30-trade rule) |
 | `GD_VIBE_NEWS` | 0 | 1 = also fetch 14 days of headlines (costs steps) |
 | `GD_MODEL_COLLECTOR` | gemini-4-hydrogen | `gemini-3.8-flash` has its own rate limit and is cheaper; use it if Hydrogen returns 429 mid-run |
 
-A Vibe-Trading stage that finishes without any backtest numbers shows `ok (no metrics)`, and the judge treats it as no backtest. The report's Vibe-Trading section starts with a summary written by Python from the engine's own files: one block per strategy (CAGR, Sharpe, drawdown, trades, win rate, time invested, buy-and-hold over the same period, walk-forward windows), labelled in-sample.
+A Vibe-Trading stage that finishes without any backtest numbers shows `ok (no metrics)`, and the judge treats it as no backtest. Neon is asked for exactly `GD_VIBE_MAX_STRATEGIES` strategies, so its plan and the backtest match. The report's Vibe-Trading section starts with a summary written by Python from the engine's own files (including buy-and-hold's CAGR, Sharpe and drawdown over the same dates, from the engine's equity curve, and the fees used): one block per strategy (CAGR, Sharpe, drawdown, trades, win rate, time invested, buy-and-hold over the same period, walk-forward windows), labelled in-sample.
 
 In `--fast` (and default) runs Vibe-Trading gets a self-contained backtest brief: a ready `config.json` for the ticker (5 years plus a 220-bar warm-up, 5 bps fees, `yfinance` for US stocks, `okx` for `...USDT`), the `SignalEngine` contract, and three allowed tools (write the files, syntax-check, `backtest`). It skips the price summary the desk already computes in Python, runs with its own Python first on PATH, and uses the engine's built-in walk-forward (3 consecutive windows, checked for consistency). That walk-forward has no train/test split or embargo, so rule 15 (purged walk-forward) halves the size of any GO from these runs; `--deep` still asks for the purged version.
 

@@ -66,7 +66,8 @@ def _run(name, cmd, env_extra, dry_run, cwd=None):
         status = "quota (429)"
         err = (f"{env_extra.get('LANGCHAIN_MODEL_NAME', 'this model')}: Google returned 429 (free-tier quota or no billing). "
                "Enable billing in AI Studio for full runs.\n") + err
-    return {"stage": name, "status": status, "command": shown, "output": p.stdout[-KEEP:], "stderr": err}
+    return {"stage": name, "status": status, "command": shown, "output": p.stdout[-KEEP:], "stderr": err,
+            "full_output": p.stdout}
 
 
 # 1. Hydrogen -> Vibe-Trading -------------------------------------------------------------------------
@@ -103,7 +104,7 @@ def vibe_prompt_fast(sym, plan):
     files, syntax-checks and calls `backtest`: no skill loading, no price summary (Python already computes those),
     at most GD_VIBE_MAX_STRATEGIES strategies (desk.py trims the plan), news only with GD_VIBE_NEWS=1."""
     from datetime import date, timedelta
-    years = int(os.environ.get("GD_VIBE_YEARS", "5"))
+    years = int(os.environ.get("GD_VIBE_YEARS", "10"))
     news = os.environ.get("GD_VIBE_NEWS", "0") == "1"
     code, source = vibe_codes(sym)
     end = date.today()
@@ -180,6 +181,36 @@ def _f(x):
         return None
 
 
+def _equity_stats(path):
+    """Period and buy-and-hold CAGR / Sharpe / max drawdown from the engine's artifacts/equity.csv
+    (columns timestamp, ret, equity, drawdown, benchmark_equity)."""
+    import csv
+    import math
+    try:
+        rows = list(csv.DictReader(path.read_text(encoding="utf-8", errors="ignore").splitlines()))
+    except (OSError, csv.Error):
+        return None
+    pts = [(r.get("timestamp", "")[:10], _f(r.get("benchmark_equity"))) for r in rows]
+    pts = [(d, v) for d, v in pts if d and v and v > 0]
+    if len(pts) < 30:
+        return None
+    from datetime import date as _d
+    try:
+        years = (_d.fromisoformat(pts[-1][0]) - _d.fromisoformat(pts[0][0])).days / 365.25
+    except ValueError:
+        return None
+    rets = [b / a - 1 for (_, a), (_, b) in zip(pts, pts[1:])]
+    mean = sum(rets) / len(rets)
+    sd = math.sqrt(sum((x - mean) ** 2 for x in rets) / max(1, len(rets) - 1))
+    peak, mdd = pts[0][1], 0.0
+    for _, v in pts:
+        peak = max(peak, v)
+        mdd = min(mdd, v / peak - 1)
+    return {"start": pts[0][0], "end": pts[-1][0], "years": years,
+            "bh_cagr": (pts[-1][1] / pts[0][1]) ** (1 / years) - 1 if years > 0 else None,
+            "bh_sharpe": mean / sd * math.sqrt(252) if sd else None, "bh_mdd": mdd}
+
+
 def backtest_summary(run_dir, names=()):
     """One labelled block per backtest Vibe ran (run_dir/**/artifacts/metrics.csv), with its walk-forward result from
     validation.json. Written by Python from the engine's files, so the judge gets every strategy's numbers even when
@@ -214,6 +245,17 @@ def backtest_summary(run_dir, names=()):
                  f"  buy-and-hold over the same period: total return {pct('benchmark_return')}, max drawdown "
                  f"{pct('risk_xray_max_drawdown')} · excess return {pct('excess_return')} · information ratio "
                  f"{num('information_ratio')}"]
+        eq = _equity_stats(mf.parent / "equity.csv")
+        if eq:
+            f_ = lambda v, p=True: "n/a" if v is None else (f"{v * 100:+.1f}%" if p else f"{v:.2f}")
+            lines.append(f"  buy-and-hold risk-adjusted ({eq['start']} to {eq['end']}, {eq['years']:.1f} years): "
+                         f"CAGR {f_(eq['bh_cagr'])} · Sharpe {f_(eq['bh_sharpe'], False)} · max drawdown {f_(eq['bh_mdd'])}")
+        try:
+            cfg = json.loads((mf.parent.parent / "config.json").read_text(encoding="utf-8"))
+            fee = _f(cfg.get("commission"))
+            lines.append(f"  costs included: commission {fee * 1e4:g} bps per side" if fee is not None else "  costs: not stated")
+        except (OSError, json.JSONDecodeError):
+            pass
         vf = mf.parent / "validation.json"
         try:
             wf = json.loads(vf.read_text(encoding="utf-8")).get("walk_forward") if vf.is_file() else None
