@@ -71,6 +71,23 @@ def save_state(r, out_dir):
     return d / f"{sym}.json"
 
 
+def finished_bars(sym, bars, now=None):
+    """Drop today's bar while its session is still open, so a signal never fires on half a day. US stocks: the bar
+    dated today (New York) before 16:15 ET. Crypto (24/7, UTC days): the bar dated today UTC."""
+    from zoneinfo import ZoneInfo
+    now = now or datetime.now(timezone.utc)
+    if not bars:
+        return bars, False
+    if data.is_crypto(sym):
+        today, open_ = now.date().isoformat(), True
+    else:
+        ny = now.astimezone(ZoneInfo("America/New_York"))
+        today, open_ = ny.date().isoformat(), (ny.hour, ny.minute) < (16, 15)
+    if bars[-1][0] == today and open_:
+        return bars[:-1], True
+    return bars, False
+
+
 def _vibe_python():
     from .stages import vibe_exe
     exe = Path(vibe_exe())
@@ -106,9 +123,10 @@ def side_run(sig):
     return side, since, n
 
 
-def check(st, bars, run=run_strategy, today=None):
+def check(st, bars, run=run_strategy, today=None, now=None):
     """One ticker: (lines, triggers). Triggers are the reasons a full run is worth paying for today."""
     today = today or date.today()
+    bars, dropped = finished_bars(st["symbol"], bars, now)
     m = data.metrics(bars)
     last, atr, last_bar = m.get("last_close"), m.get("atr14"), m.get("date")
     sym = st["symbol"]
@@ -120,6 +138,8 @@ def check(st, bars, run=run_strategy, today=None):
         age = None
     lines.append(f"{sym}: close {last:,.2f} on {last_bar} · last full run {gen[:10] or '?'} ({st.get('final')}"
                  + (f", {age} days ago)" if age is not None else ")"))
+    if dropped:
+        lines.append("  (today's session is still open: its unfinished bar is ignored; run watch after the US close)")
     due = int(os.environ.get("GD_WATCH_FULL_RUN_DAYS", "7"))
     if age is not None and age >= due:
         trig.append(f"last full run is {age} days old (GD_WATCH_FULL_RUN_DAYS {due})")

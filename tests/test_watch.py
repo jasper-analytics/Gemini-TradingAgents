@@ -115,3 +115,19 @@ def test_save_state_after_a_run(monkeypatch, tmp_path):
 
 def test_watch_without_state(tmp_path):
     assert "Nothing to watch yet" in watch.watch(tmp_path)
+
+
+def test_unfinished_bar_is_ignored():
+    from datetime import datetime, timezone
+    bars = bars_from([100] * 5)                                                  # last bar 2026-09-07 (Mon)
+    last = bars[-1][0]
+    during = datetime.fromisoformat(last + "T18:00:00+00:00")                   # 14:00 ET, market open
+    after = datetime.fromisoformat(last + "T21:30:00+00:00")                    # 17:30 ET
+    assert watch.finished_bars("AMZN", bars, during) == (bars[:-1], True)
+    assert watch.finished_bars("AMZN", bars, after) == (bars, False)
+    nxt = datetime(2026, 9, 8, 2, 0, tzinfo=timezone.utc)                       # Singapore morning, next day
+    assert watch.finished_bars("AMZN", bars, nxt) == (bars, False)
+    lines, _ = watch.check(_state(revisit_if=[], gex=None), bars_from([100] * 33),
+                           run=fake_run({"AMZN-s1.py": 0.0, "AMZN-s2.py": 0.0}), today=date(2026, 10, 15),
+                           now=datetime.fromisoformat(bars_from([100] * 33)[-1][0] + "T15:00:00+00:00"))
+    assert any("unfinished bar is ignored" in x for x in lines)

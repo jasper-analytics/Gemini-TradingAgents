@@ -235,7 +235,8 @@ Vibe-Trading's venv, which has pandas), checks the judge's conditions against th
 strike price has reached, and ends with "full run: SUGGESTED (why)" or "not needed today". A full run is also
 suggested once the last one is `GD_WATCH_FULL_RUN_DAYS` (7) days old. Event conditions ("earnings on Feb 2") are
 shown as reminders; they cannot be checked from prices. The rerun uses Yahoo's daily bars, so a signal right at its
-threshold can differ slightly from the backtest's data.
+threshold can differ slightly from the backtest's data. Run it after the US close (in Singapore: any time from about 6am to 10pm);
+during US hours today's unfinished bar is ignored, so a signal never fires on half a day.
 
 ## Shadow trades: was the NO-GO right?
 
