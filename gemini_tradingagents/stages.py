@@ -187,18 +187,26 @@ def backtest_summary(run_dir, names=()):
     import csv
     root = Path(run_dir or "")
     files = sorted(p for p in root.rglob("metrics.csv") if p.parent.name == "artifacts") if root.is_dir() else []
-    blocks = []
+    # Vibe also copies the last backtest's artifacts into the run root: skip a file whose numbers repeat another's,
+    # and never give an unnumbered folder a strategy's name
+    files.sort(key=lambda f: (f.parent.parent == root, str(f)))
+    blocks, seen = [], set()
     for n, mf in enumerate(files):
         try:
             row = next(csv.DictReader(mf.read_text(encoding="utf-8", errors="ignore").splitlines()))
         except (StopIteration, csv.Error):
             continue
+        key = tuple(sorted(row.items()))
+        if key in seen:
+            continue
+        seen.add(key)
         sub_ = mf.parent.parent.relative_to(root).as_posix() or "."
-        idx = int(sub_[1:]) - 1 if sub_[:1] == "s" and sub_[1:].isdigit() else n
-        label = names[idx] if 0 <= idx < len(names) else sub_
+        numbered = sub_[:1] == "s" and sub_[1:].isdigit()
+        idx = int(sub_[1:]) - 1 if numbered else -1
+        label = names[idx] if numbered and 0 <= idx < len(names) else "unlabelled backtest"
         pct = lambda k: "n/a" if _f(row.get(k)) is None else f"{_f(row[k]) * 100:+.1f}%"
         num = lambda k, d=2: "n/a" if _f(row.get(k)) is None else f"{_f(row[k]):.{d}f}"
-        lines = [f"Strategy {idx + 1}: {label}  [{sub_}]",
+        lines = [(f"Strategy {idx + 1}: {label}" if numbered else label) + f"  [{sub_}]",
                  f"  CAGR {pct('annual_return')} · Sharpe {num('sharpe')} · max drawdown {pct('max_drawdown')} · "
                  f"total return {pct('total_return')}",
                  f"  trades {num('trade_count', 0)} · win rate {pct('win_rate')} · profit factor {num('profit_factor')} · "

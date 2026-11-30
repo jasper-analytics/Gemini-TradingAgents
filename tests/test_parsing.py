@@ -104,3 +104,18 @@ def test_fallback_says_why(monkeypatch):
             return json.dumps({"direction": "long", "thesis": "t", "strategies": [{"name": "s", "rules": "r"}], "invalidation": "i"})
     plan, stage = brain.think(LLM(), "AAPL", "snapshot")
     assert stage["status"] == "ok (direct Gemini)" and "no JSON plan" in stage["stderr"] and "long essay" in stage["stderr"]
+
+
+def test_root_copy_of_last_backtest_is_not_a_strategy(tmp_path, monkeypatch):
+    """Vibe copies the last backtest's artifacts into the run root; the 11:25 AAPL report showed it as a second 'Strategy 1'."""
+    run_dir = tmp_path / "runs" / "r3"
+    s2_row = "0.031,-0.169,0.31,0.168,27,0.444,1.27,15.7,0.336,1.4489,-0.334,-1.281,-0.71"
+    _art(run_dir, s2_row)                                                     # root copy, identical to s2
+    _art(run_dir / "s1", "-0.023,-0.341,-0.12,-0.111,41,0.512,0.85,7.0,0.229,1.4489,-0.334,-1.56,-0.92")
+    _art(run_dir / "s2", s2_row)
+    out = stages.backtest_summary(run_dir, ("Pullback", "Donchian"))
+    assert out.count("trades 27") == 1 and out.count("Strategy 1:") == 1 and "[.]" not in out
+    assert "Strategy 1: Pullback  [s1]" in out and "Strategy 2: Donchian  [s2]" in out
+    other = tmp_path / "runs" / "r4"
+    _art(other, s2_row)                                                       # a root file with no s-folders
+    assert "unlabelled backtest  [.]" in stages.backtest_summary(other, ("Pullback",))
