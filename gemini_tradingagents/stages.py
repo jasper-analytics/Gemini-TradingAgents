@@ -38,6 +38,16 @@ def _key():
     return os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or ""
 
 
+_QUOTA = re.compile(r"RESOURCE_EXHAUSTED|Too Many Requests|rate[ _-]?limit|quota|"
+                    r"(status|code|error|HTTP)[\"':= ]{0,4}429\b|\b429 (Too|Client|Resource)", re.I)
+
+
+def is_quota_error(text):
+    """True only for a rate-limit or quota error. The old check matched "429" anywhere, so a backtest whose output
+    contained 0.429 or 1,429 was reported as a quota failure."""
+    return bool(_QUOTA.search(text or ""))
+
+
 def _run(name, cmd, env_extra, dry_run, cwd=None):
     shown = " ".join(f'"{c}"' if " " in c else c for c in cmd)
     if dry_run:
@@ -52,7 +62,7 @@ def _run(name, cmd, env_extra, dry_run, cwd=None):
         return {"stage": name, "status": f"timed out after {TIMEOUT}s", "command": shown, "output": "", "stderr": ""}
     status = "ok" if p.returncode == 0 else f"exit {p.returncode}"
     err = p.stderr[-3000:]
-    if "429" in (p.stdout + p.stderr):
+    if p.returncode != 0 and is_quota_error(p.stdout + p.stderr):   # a "429" inside a backtest result is not one
         status = "quota (429)"
         err = (f"{env_extra.get('LANGCHAIN_MODEL_NAME', 'this model')}: Google returned 429 (free-tier quota or no billing). "
                "Enable billing in AI Studio for full runs.\n") + err
@@ -266,10 +276,10 @@ def committee(sym, dry_run=False):
                 r["output"] = (str(run.get("final_report") or "") + "\n\n" + "\n\n".join(summaries)).strip()[-KEEP:]
             if run.get("status") == "failed":
                 errs = [json.loads(t.read_text(encoding="utf-8")).get("error") or "" for t in (runs[-1].parent / "tasks").glob("*.json")]
-                msg = next((e for e in errs if "429" in e), next((e for e in errs if e), ""))
-                r["status"] = "quota (429)" if "429" in msg else "failed"
+                msg = next((e for e in errs if is_quota_error(e)), next((e for e in errs if e), ""))
+                r["status"] = "quota (429)" if is_quota_error(msg) else "failed"
                 r["stderr"] = ((f"{model_for('analyst')}: Google returned 429 (free-tier quota or no billing). "
-                                "Enable billing in AI Studio for full runs.\n") if "429" in msg else "") + msg[:600]
+                                "Enable billing in AI Studio for full runs.\n") if is_quota_error(msg) else "") + msg[:600]
         r["usage"] = vibe_usage(since)
     return r
 

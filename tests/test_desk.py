@@ -201,3 +201,18 @@ def test_has_metrics_reads_tables():
     table = "| Strategy | CAGR | Sharpe | Max DD | Trades |\n|---|---|---|---|---|\n| pullback | 12.1% | 0.84 | -18.2% | 41 |"
     assert stages.has_metrics(table)
     assert not stages.has_metrics("| Strategy | CAGR | Sharpe |\n|---|---|---|\n| pullback | n/a | n/a |")
+
+
+def test_quota_detection_ignores_numbers_in_results():
+    assert not stages.is_quota_error("| pullback | Sharpe 0.429 | trades 1,429 | CAGR 4.29% |")
+    assert stages.is_quota_error('google.genai.errors.ClientError: 429 RESOURCE_EXHAUSTED. {"error": {"code": 429}}')
+    assert stages.is_quota_error("HTTP 429 Too Many Requests")
+    assert stages.is_quota_error("You exceeded your current quota")
+
+
+def test_successful_run_with_429_in_output_is_ok(monkeypatch):
+    import subprocess as sp
+    monkeypatch.setattr(stages.subprocess, "run", lambda *a, **k: sp.CompletedProcess(a, 0, stdout="Sharpe 0.429, trades 1429", stderr=""))
+    assert stages._run("Vibe-Trading", ["x"], {}, False)["status"] == "ok"
+    monkeypatch.setattr(stages.subprocess, "run", lambda *a, **k: sp.CompletedProcess(a, 1, stdout="", stderr="429 RESOURCE_EXHAUSTED"))
+    assert stages._run("Vibe-Trading", ["x"], {}, False)["status"] == "quota (429)"
