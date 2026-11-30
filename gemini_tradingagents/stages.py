@@ -113,6 +113,8 @@ def vibe_prompt_fast(sym, plan):
               "warmup_bars": 220, "interval": "1D", "initial_cash": 1000000, "commission": 0.0005,
               "extra_fields": None, "fundamental_fields": None, "optimizer": None, "optimizer_params": {},
               "engine": "daily", "position_adjustment": "hold", "validation": {"walk_forward": {"n_windows": 3}}}
+    if source == "yfinance":
+        config["slippage_us"] = 0.0005   # the US engine's default, written out so the report can state it
     return (f"Backtest task for {sym}. Price statistics are already computed elsewhere: do not load market data, "
             "indicators, risk or quantlib tools, and do not load skills. Everything you need is here.\n\n"
             "For EACH strategy in the PLAN below, use its own sub-directory of the run directory you were given "
@@ -253,7 +255,13 @@ def backtest_summary(run_dir, names=()):
         try:
             cfg = json.loads((mf.parent.parent / "config.json").read_text(encoding="utf-8"))
             fee = _f(cfg.get("commission"))
-            lines.append(f"  costs included: commission {fee * 1e4:g} bps per side" if fee is not None else "  costs: not stated")
+            codes = cfg.get("codes") or []
+            slip = _f(cfg.get("slippage_us", 0.0005 if any(str(c).upper().endswith(".US") for c in codes) else None))
+            if fee is None:
+                lines.append("  costs: not stated")
+            else:
+                lines.append(f"  costs included: commission {fee * 1e4:g} bps" + (f" + slippage {slip * 1e4:g} bps" if slip else "")
+                             + f" per side ({(fee + (slip or 0)) * 1e4:g} bps per side, {(fee + (slip or 0)) * 2e4:g} bps round trip)")
         except (OSError, json.JSONDecodeError):
             pass
         vf = mf.parent / "validation.json"
@@ -262,17 +270,22 @@ def backtest_summary(run_dir, names=()):
         except (json.JSONDecodeError, OSError):
             wf = None
         if isinstance(wf, dict) and "n_windows" in wf:
-            per = ", ".join(f"{_f(w.get('return')) * 100:+.1f}%" for w in wf.get("windows", []) if _f(w.get("return")) is not None)
-            lines.append(f"  walk-forward: {wf.get('profitable_windows')}/{wf.get('n_windows')} consecutive windows "
-                         f"profitable (returns {per or 'n/a'}; mean Sharpe {wf.get('sharpe_mean', 'n/a')})")
+            lines.append(f"  walk-forward: {wf.get('profitable_windows')}/{wf.get('n_windows')} consecutive windows profitable "
+                         f"(mean Sharpe {wf.get('sharpe_mean', 'n/a')})")
+            for w in wf.get("windows", []):
+                r_, sh = _f(w.get("return")), _f(w.get("sharpe"))
+                lines.append(f"    window {w.get('window')}: {w.get('start')} to {w.get('end')} · return "
+                             f"{'n/a' if r_ is None else f'{r_ * 100:+.1f}%'} · Sharpe {'n/a' if sh is None else f'{sh:.2f}'} · "
+                             f"trades {w.get('trades', 'n/a')}")
         else:
             lines.append("  walk-forward: not reported")
         blocks.append("\n".join(lines))
     if not blocks:
         return ""
-    return ("BACKTEST RESULTS (read by Python from Vibe-Trading's engine files; IN-SAMPLE over the whole period. "
-            "The walk-forward splits that same period into consecutive windows to check consistency: it is not an "
-            "out-of-sample test)\n" + "\n".join(blocks))
+    return ("BACKTEST RESULTS (read by Python from Vibe-Trading's engine files). The rules are fixed: no parameter was "
+            "fitted to this data, so there is no training period, and each walk-forward window tests the same rules on "
+            "its own dates. The caveats: the rules were written today by a language model that may remember this price "
+            "history, and there is no separate hold-out period after the rules were written.\n" + "\n".join(blocks))
 
 
 def _vibe_answer(stdout, since, names=()):

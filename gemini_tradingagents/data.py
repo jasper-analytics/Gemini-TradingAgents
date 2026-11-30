@@ -60,22 +60,30 @@ def _sma(xs, n):
 
 
 def _rsi(closes, n=14):
+    """Wilder's RSI (the standard one, as in TradingView and TradingAgents): averages seeded with the first n changes,
+    then smoothed with weight 1/n over the whole series."""
     if len(closes) <= n:
         return float("nan")
-    gains, losses = [], []
-    for a, b in zip(closes[-n - 1:-1], closes[-n:]):
-        d = b - a
-        gains.append(max(d, 0))
-        losses.append(max(-d, 0))
-    ag, al = sum(gains) / n, sum(losses) / n
+    d = [b - a for a, b in zip(closes, closes[1:])]
+    ag = sum(max(x, 0) for x in d[:n]) / n
+    al = sum(max(-x, 0) for x in d[:n]) / n
+    for x in d[n:]:
+        ag = (ag * (n - 1) + max(x, 0)) / n
+        al = (al * (n - 1) + max(-x, 0)) / n
     return 100.0 if al == 0 else 100 - 100 / (1 + ag / al)
 
 
 def _atr(bars, n=14):
-    trs = []
-    for (_, _, h, l, c, _), (_, _, _, _, pc, _) in zip(bars[-n:], bars[-n - 1:-1]):
-        trs.append(max(h - l, abs(h - pc), abs(l - pc)))
-    return sum(trs) / len(trs) if trs else float("nan")
+    """Wilder's ATR: true range seeded with a simple average of the first n, then smoothed with weight 1/n."""
+    trs = [max(h - l, abs(h - pc), abs(l - pc)) for (_, _, h, l, _, _), (_, _, _, _, pc, _) in zip(bars[1:], bars[:-1])]
+    if not trs:
+        return float("nan")
+    if len(trs) < n:
+        return sum(trs) / len(trs)
+    atr = sum(trs[:n]) / n
+    for tr in trs[n:]:
+        atr = (atr * (n - 1) + tr) / n
+    return atr
 
 
 def metrics(bars):
@@ -119,7 +127,7 @@ def fmt_metrics(m):
         f"Last close: {num(m['last_close'])} on {m['date']} ({m['bars']} daily bars)",
         f"Change: 1d {pct(m['chg_1d'])}, 5d {pct(m['chg_5d'])}, 20d {pct(m['chg_20d'])}, 60d {pct(m['chg_60d'])}, 250d {pct(m['chg_250d'])}",
         f"SMA20 {num(m['sma20'])}, SMA50 {num(m['sma50'])}, SMA200 {num(m['sma200'])}",
-        f"RSI14 {num(m['rsi14'])}, ATR14 {num(m['atr14'])}",
+        f"RSI14 {num(m['rsi14'])}, ATR14 {num(m['atr14'])} (both Wilder)",
         f"Volatility (annualized): 20d {ab(m['vol20_ann'])}, 1y {ab(m['vol250_ann'])}",
         f"Max drawdown in window: {pct(m['max_drawdown'])}; 52w high {num(m['high_52w'])}, low {num(m['low_52w'])}",
         f"Avg volume 20d: {num(m['avg_volume_20d'])}",

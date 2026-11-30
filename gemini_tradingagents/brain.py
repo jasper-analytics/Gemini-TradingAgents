@@ -33,8 +33,10 @@ First say WHY you would trade at all and what the edge is, in at most five sente
 other side of the trade. Then pick exactly {n_strat} simple, mechanical strategies, most important first (only {n_strat} will be backtested), that would prove or disprove the thesis (exact rules: indicators, periods,
 entry, exit). Name the key risks and what would prove the thesis wrong. Use only the numbers above or your own tool
 results; do not invent prices.
-Backtests must include fees, at least 30 trades, and a walk-forward window; signals may only use data available
-before the bar they trade.
+The desk's backtester is fixed: {years} years of daily bars, {cost} bps per side in costs (commission + slippage),
+fixed rules with no parameter fitting, and a walk-forward check over 3 consecutive windows. Write rules that fit that
+set-up; do not ask for other fees, histories, train/test splits or embargoes. Strategies need at least 30 trades over
+that history, and signals may only use data available before the bar they trade.
 End your answer with one JSON object with keys: direction (long|short|neutral), horizon, thesis, edge, other_side,
 strategies (list of {{name, rules}}), key_risks (list), invalidation. Base any quantitative invalidation only on
 the strategies you list."""
@@ -61,7 +63,8 @@ def _json_tail(text):
 def think(llm, sym, snapshot, dry_run=False):
     """Returns (plan dict, stage dict for the report)."""
     import os
-    q = ASK.format(sym=sym, snapshot=snapshot, n_strat=max(1, int(os.environ.get("GD_VIBE_MAX_STRATEGIES", "2"))))
+    q = ASK.format(sym=sym, snapshot=snapshot, n_strat=max(1, int(os.environ.get("GD_VIBE_MAX_STRATEGIES", "2"))),
+                   years=os.environ.get("GD_VIBE_YEARS", "10"), cost=10)
     ta = stages.trading_agents_raw(q, dry_run)
     plan = _json_tail(ta.get("output", "")) if ta["status"] == "ok" else None
     if plan:

@@ -24,10 +24,10 @@ def test_vibe_answer_from_trace_and_metrics(tmp_path, monkeypatch):
     monkeypatch.setattr(stages, "_vibe_trace_answer", lambda run_id: "ANSWER for " + run_id)
     stdout = json.dumps({"status": "success", "run_id": "r1", "run_dir": str(run_dir), "reason": ""})
     out = stages._vibe_answer(stdout, time.time(), ("Donchian breakout", "SMA20 pullback"))
-    assert out.startswith("BACKTEST RESULTS") and "IN-SAMPLE" in out and "not an out-of-sample test" in out
+    assert out.startswith("BACKTEST RESULTS") and "The rules are fixed" in out and "may remember this price history" in out
     assert "Strategy 1: Donchian breakout  [s1]" in out and "CAGR +11.0% · Sharpe 0.82" in out
     assert "time invested +35.7%" in out and "buy-and-hold over the same period: total return +144.9%" in out
-    assert "walk-forward: 2/3 consecutive windows profitable (returns +21.0%, -4.0%, +12.0%" in out
+    assert "walk-forward: 2/3 consecutive windows profitable (mean Sharpe 0.71)" in out and "· return -4.0% ·" in out
     assert "Strategy 2: SMA20 pullback  [s2]" in out and "trades 48" in out and "walk-forward: not reported" in out
     assert out.rstrip().endswith("ANSWER for r1") and stages.has_metrics(out)
 
@@ -170,3 +170,40 @@ def test_neon_asked_for_as_many_strategies_as_get_tested(monkeypatch):
     brain.think(LLM(), "AAPL", "snap")
     q = " ".join(seen["q"].split())
     assert "pick exactly 2 simple, mechanical strategies" in q and "only 2 will be backtested" in q and "only on the strategies you list" in q
+
+
+def test_wilder_rsi_and_atr():
+    from gemini_tradingagents import data
+    closes = [44.34, 44.09, 44.15, 43.61, 44.33, 44.83, 45.10, 45.42, 45.84, 46.08, 45.89, 46.03, 45.61, 46.28, 46.28, 46.00]
+    assert abs(data._rsi(closes) - 66.48) < 0.5        # Wilder's classic worked example (RSI ~66.5 after the 16th close)
+    bars = [("d", 0, 10 + i % 3, 8, 9, 0) for i in range(30)]
+    atr = data._atr(bars)
+    assert 2.5 < atr < 4.5                               # true ranges 2..4, Wilder-smoothed
+
+
+def test_summary_states_full_costs_and_window_dates(tmp_path):
+    run_dir = tmp_path / "runs" / "r6"
+    _art(run_dir / "s1", "0.154,-0.183,1.09,3.176,73,0.521,2.67,12.7,0.368,13.574,-0.385,-10.398,-0.61",
+         {"n_windows": 3, "profitable_windows": 3, "sharpe_mean": 1.1387, "windows": [
+             {"window": 1, "start": "2016-11-16", "end": "2020-04-20", "return": 1.032, "sharpe": 1.3, "trades": 25},
+             {"window": 3, "start": "2023-08-01", "end": "2026-11-27", "return": 0.318, "sharpe": 0.9, "trades": 24}]})
+    (run_dir / "s1" / "config.json").write_text(json.dumps({"commission": 0.0005, "codes": ["AAPL.US"]}), encoding="utf-8")
+    out = stages.backtest_summary(run_dir, ("MACD",))
+    assert "commission 5 bps + slippage 5 bps per side (10 bps per side, 20 bps round trip)" in out
+    assert "window 3: 2023-08-01 to 2026-11-27 · return +31.8% · Sharpe 0.90 · trades 24" in out
+
+
+def test_brief_and_neon_share_the_same_setup(monkeypatch):
+    p = stages.vibe_prompt_fast("AAPL", "x")
+    assert '"slippage_us": 0.0005' in p and '"commission": 0.0005' in p
+    from gemini_tradingagents import brain
+    seen = {}
+    monkeypatch.setattr(stages, "trading_agents_raw", lambda q, dry_run=False: seen.setdefault("q", q) and {
+        "stage": "TradingAgents", "status": "not available", "model": "m", "command": "", "output": "", "stderr": ""})
+
+    class LLM:
+        def ask(self, *a, **k):
+            return json.dumps({"direction": "long", "thesis": "t", "strategies": [{"name": "s", "rules": "r"}], "invalidation": "i"})
+    brain.think(LLM(), "AAPL", "snap")
+    q = " ".join(seen["q"].split())
+    assert "10 years of daily bars, 10 bps per side in costs" in q and "do not ask for other fees" in q
