@@ -1,0 +1,197 @@
+"""Map features computed in Python from the cells the reader copied (playbook phase 1b). No model calls.
+
+Three expiry layers, read on different clocks: front (up to 7 days: speed, entries, stops), middle (8-30 days:
+drift, GEX/VEX alignment) and back (31-90 days: gravity, whether support survives a volatility spike). Every level
+is judged inside an active zone (spot +/- ATR14 x sqrt(holding days)); nodes outside it are dormant. Sizes are
+relative to the King (the largest absolute GEX strike), never absolute dollars, which differ by ticker.
+
+Signs come from the printed numbers (the reader copies the minus sign); colour is never used."""
+import math
+import os
+from collections import defaultdict
+from datetime import date
+
+LAYERS = (("front", 0, 7), ("middle", 8, 30), ("back", 31, 90))
+
+
+def _env(name, default):
+    try:
+        return float(os.environ.get(name, default))
+    except ValueError:
+        return float(default)
+
+
+def _dte(expiry, session):
+    try:
+        return (date.fromisoformat(str(expiry)[:10]) - session).days
+    except ValueError:
+        return None
+
+
+def _layer(d):
+    for name, lo, hi in LAYERS:
+        if d is not None and lo <= d <= hi:
+            return name
+    return None
+
+
+def _totals(cells, kind, layers):
+    t = defaultdict(float)
+    for c in cells:
+        if c["kind"] == kind and c["layer"] in layers:
+            t[c["strike"]] += c["value_k"]
+    return t
+
+
+def _sgn(v, tiny=0.0):
+    return 0 if abs(v) <= tiny else (1 if v > 0 else -1)
+
+
+def _s(v):
+    return {1: "+", -1: "-", 0: "flat"}[v]
+
+
+def features(cells, spot, session, atr, hold_days=None):
+    """All map features as one dict, or None if there is nothing to compute from."""
+    if not cells or not spot or not atr or atr != atr:
+        return None
+    if isinstance(session, str):
+        session = date.fromisoformat(session[:10])
+    hold = hold_days or _env("GD_HOLD_DAYS", "10")
+    half = atr * math.sqrt(hold)
+    zone = (spot - half, spot + half)
+    cs = []
+    for c in cells:
+        try:
+            k, s, v = c.get("kind"), float(c["strike"]), float(c["value_k"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        d = _dte(c.get("expiry"), session)
+        if k in ("GEX", "VEX") and _layer(d):
+            cs.append({"kind": k, "strike": s, "value_k": v, "dte": d, "layer": _layer(d), "expiry": str(c.get("expiry"))[:10]})
+    if not any(c["kind"] == "GEX" for c in cs):
+        return None
+    ladder = sorted({c["strike"] for c in cs})
+    inzone = lambda k: zone[0] <= k <= zone[1]
+    g_all = _totals(cs, "GEX", ("front", "middle", "back"))
+    g_near = _totals(cs, "GEX", ("front", "middle"))
+    v_mid, v_back = _totals(cs, "VEX", ("middle",)), _totals(cs, "VEX", ("back",))
+    v_near = _totals(cs, "VEX", ("front", "middle"))
+    king_k = max(g_all, key=lambda k: abs(g_all[k]))
+    king_v = g_all[king_k]
+    sig, pocket = _env("GD_NODE_SIG", "0.33") * abs(king_v), _env("GD_POCKET", "0.10") * abs(king_v)
+    vmax = max([abs(x) for x in list(v_near.values()) + list(v_back.values())] or [0])
+    vtiny = _env("GD_POCKET", "0.10") * vmax
+    king_cells = [c for c in cs if c["kind"] == "GEX" and c["strike"] == king_k]
+    king_exp = max(king_cells, key=lambda c: abs(c["value_k"]))["expiry"] if king_cells else None
+    f = {"spot": spot, "atr": atr, "hold_days": hold, "zone": [round(zone[0], 2), round(zone[1], 2)],
+         "thresholds_k": {"significant": round(sig, 1), "pocket": round(pocket, 1)},
+         "layers": {name: sorted({c["expiry"] for c in cs if c["layer"] == name}) for name, _, _ in LAYERS},
+         "king": {"strike": king_k, "value_k": round(king_v, 1), "sign": _s(_sgn(king_v)), "expiry": king_exp,
+                  "in_zone": inzone(king_k), "distance_atr": round((king_k - spot) / atr, 2)}}
+    sig_near = sorted(k for k in g_near if abs(g_near[k]) >= sig and inzone(k))
+    below = [k for k in sig_near if k < spot]
+    above = [k for k in sig_near if k > spot]
+    nb, na = (below[-1] if below else None), (above[0] if above else None)
+    f["configuration"] = {"below": None if nb is None else {"strike": nb, "sign": _s(_sgn(g_near[nb]))},
+                          "above": None if na is None else {"strike": na, "sign": _s(_sgn(g_near[na]))},
+                          "label": f"{_s(_sgn(g_near[nb])) + 'GEX' if nb is not None else 'none'} below / "
+                                   f"{_s(_sgn(g_near[na])) + 'GEX' if na is not None else 'none'} above"}
+    pos_b = [k for k in g_near if inzone(k) and k < spot and g_near[k] > 0]
+    pos_a = [k for k in g_near if inzone(k) and k > spot and g_near[k] > 0]
+    f["floor"] = max(pos_b, key=lambda k: g_near[k]) if pos_b else None
+    f["ceiling"] = max(pos_a, key=lambda k: g_near[k]) if pos_a else None
+    band = lambda t: sum(v for k, v in t.items() if abs(k - spot) <= atr)
+    def align(gt, vt):
+        g, v = band(gt), band(vt)
+        gs = 0 if abs(g) < pocket else _sgn(g)
+        vs = _sgn(v, vtiny) if vt else None
+        label = "n/a" if vs is None else ("VEX dominant (GEX flat)" if gs == 0 and vs != 0 else f"{_s(gs)}GEX / {_s(vs)}VEX")
+        return {"gex_k": round(g, 1), "vex_k": round(v, 1) if vt else None, "label": label}
+    f["alignment"] = {"near": align(g_near, v_mid or v_near), "back": align(_totals(cs, "GEX", ("back",)), v_back)}
+    def vloc(t):
+        if not t:
+            return None
+        b = sum(v for k, v in t.items() if inzone(k) and k < spot)
+        a = sum(v for k, v in t.items() if inzone(k) and k > spot)
+        return {"below_k": round(b, 1), "above_k": round(a, 1), "below": _s(_sgn(b, vtiny)), "above": _s(_sgn(a, vtiny))}
+    f["vex"] = {"middle": vloc(v_mid), "back": vloc(v_back)}
+    lo_k, hi_k = sorted((spot, king_k))
+    f["gatekeepers"] = [{"strike": k, "sign": _s(_sgn(g_all[k])), "share_of_king": round(abs(g_all[k]) / abs(king_v), 2)}
+                        for k in sorted(g_all) if lo_k < k < hi_k and k != king_k and abs(g_all[k]) >= sig]
+    pockets, run = [], []
+    for k in [k for k in ladder if inzone(k)] + [None]:
+        if k is not None and abs(g_near.get(k, 0.0)) < pocket:
+            run.append(k)
+            continue
+        if len(run) >= 2:
+            pockets.append({"from": run[0], "to": run[-1], "side": "below" if run[-1] < spot else "above" if run[0] > spot else "around"})
+        run = []
+    f["air_pockets"] = pockets
+    pins = []
+    for k in sorted(g_near):
+        if inzone(k) and g_near[k] >= sig and v_near.get(k, 0.0) > vtiny:
+            exps = sorted({c["expiry"] for c in cs if c["strike"] == k and c["layer"] in ("front", "middle") and c["value_k"] > 0})
+            pins.append({"strike": k, "expiry": exps[0] if exps else None, "distance_atr": round((k - spot) / atr, 2)})
+    f["pin_zones"] = pins
+    pts = [(k, _sgn(g_near.get(k, 0.0), pocket)) for k in ladder if inzone(k)]
+    pts = [(k, s) for k, s in pts if s != 0]
+    flips = []
+    for (k1, s1), (k2, s2) in zip(pts, pts[1:]):
+        if s1 != s2:
+            vs1, vs2 = _sgn(v_near.get(k1, 0.0), vtiny), _sgn(v_near.get(k2, 0.0), vtiny)
+            flips.append({"between": [k1, k2], "below_sign": _s(s1), "above_sign": _s(s2),
+                          "joint_vex_flip": bool(vs1 and vs2 and vs1 != vs2),
+                          "distance_atr": round(((k1 + k2) / 2 - spot) / atr, 2)})
+    f["polarity_levels"] = flips
+    stacks = []
+    for k1, k2 in zip(sig_near, sig_near[1:]):
+        s1, s2 = _sgn(g_near[k1]), _sgn(g_near[k2])
+        if s1 != s2 and k2 - k1 <= atr:
+            inner = k1 if abs(k1 - spot) < abs(k2 - spot) else k2
+            stacks.append({"lower": k1, "upper": k2, "type": "rug (+GEX over -GEX)" if s2 > 0 else "slingshot (-GEX over +GEX)",
+                           "inner": inner})
+    f["stacked_nodes"] = stacks
+    f["dormant"] = [{"strike": k, "sign": _s(_sgn(g_all[k])), "share_of_king": round(abs(g_all[k]) / abs(king_v), 2)}
+                    for k in sorted(g_all) if abs(g_all[k]) >= sig and not inzone(k)]
+    return f
+
+
+def text(f):
+    """The block that goes into the prompts and the report."""
+    if not f:
+        return ""
+    k = f["king"]
+    ne = lambda xs: ", ".join(str(x) for x in xs) or "none"
+    lines = [f"MAP FEATURES (Python, from the copied cells; active zone {f['zone'][0]:g}-{f['zone'][1]:g} = spot +/- ATR x "
+             f"sqrt({f['hold_days']:g} days); significant = 33%+ of the King, air pocket = under 10%)",
+             f"Expiry layers: front (<=7d) {ne(f['layers']['front'])}; middle (8-30d) {ne(f['layers']['middle'])}; "
+             f"back (31-90d) {ne(f['layers']['back'])}",
+             f"King: {k['strike']:g} ({k['sign']}GEX, {k['value_k']:,.0f}K, largest in expiry {k['expiry']}), "
+             f"{k['distance_atr']:+.1f} ATR from spot" + ("" if k["in_zone"] else " - DORMANT (outside the active zone)"),
+             f"Configuration around spot (GEX <=30d): {f['configuration']['label']}"
+             + (f" (nearest significant: below {f['configuration']['below']['strike']:g}" if f['configuration']['below'] else " (")
+             + (f", above {f['configuration']['above']['strike']:g})" if f['configuration']['above'] else ")"),
+             f"Floor (largest +GEX below, in zone): {'none' if f['floor'] is None else format(f['floor'], 'g')} · "
+             f"ceiling (largest +GEX above): {'none' if f['ceiling'] is None else format(f['ceiling'], 'g')}",
+             f"Alignment near spot (+/-1 ATR): near-term {f['alignment']['near']['label']}; back (31-90d) {f['alignment']['back']['label']}"]
+    for name in ("middle", "back"):
+        v = f["vex"].get(name)
+        if v:
+            lines.append(f"VEX {name} layer in zone: below spot {v['below']} ({v['below_k']:,.0f}K), above {v['above']} ({v['above_k']:,.0f}K)")
+    if f["gatekeepers"]:
+        lines.append("Gatekeepers between spot and the King: " + ", ".join(f"{g['strike']:g} ({g['sign']}, {g['share_of_king']:.0%} of King)" for g in f["gatekeepers"]))
+    if f["air_pockets"]:
+        lines.append("Air pockets (paths, not targets): " + ", ".join(f"{p['from']:g}-{p['to']:g} ({p['side']})" for p in f["air_pockets"]))
+    if f["pin_zones"]:
+        lines.append("Pin zones (+GEX and +VEX): " + ", ".join(f"{p['strike']:g} (into {p['expiry']})" for p in f["pin_zones"]))
+    if f["polarity_levels"]:
+        lines.append("GEX polarity levels: " + ", ".join(
+            f"{p['between'][0]:g}/{p['between'][1]:g} ({p['below_sign']} below, {p['above_sign']} above"
+            + (", JOINT with VEX" if p["joint_vex_flip"] else "") + ")" for p in f["polarity_levels"]))
+    if f["stacked_nodes"]:
+        lines.append("Stacked nodes (springs): " + ", ".join(f"{s['lower']:g}/{s['upper']:g} {s['type']}, trigger {s['inner']:g}" for s in f["stacked_nodes"]))
+    if f["dormant"]:
+        lines.append("Dormant large nodes (outside the zone; possible hedges unless they grow): "
+                     + ", ".join(f"{d['strike']:g} ({d['sign']}, {d['share_of_king']:.0%})" for d in f["dormant"]))
+    return "\n".join(lines)

@@ -81,7 +81,8 @@ Last close from Yahoo Finance: {last}. Today is {today}. Your job is to COPY num
 2. `cells`: if the map is a grid with a dollar value printed in each cell, you MUST copy every NON-ZERO cell whose
    strike is between {lo} and {hi}, in every expiry column. That is usually 50 to 200 entries; an empty list is
    wrong for such a map. One entry per cell: kind (same as the map), expiry (YYYY-MM-DD), strike, value_k = the printed
-   number in thousands with its sign ("-$1,514.0K" -> -1514.0; "$9.9M" -> 9900). Copy digits exactly. Skip cells
+   number in thousands with its sign ("-$1,514.0K" -> -1514.0; "$9.9M" -> 9900). The sign is the minus sign printed
+   in the cell: never infer it from the cell's colour (colour follows the palette and size). Copy digits exactly. Skip cells
    printed as $0.0K. Do not skip rows, round, or interpret.
 3. Only if the map has NO printed numbers: leave `cells` empty and read by eye gamma_regime at spot, zero_gamma,
    call_wall, put_wall, largest_positive_gex / largest_negative_gex (up to 3 each), vex_bias; null when unreadable.
@@ -354,6 +355,12 @@ def as_text(r, spot=None):
     exps = sorted({e for m in maps for e in (m.get("expiries") or [])})
     if exps:
         lines.append(f"Expiries shown: {exps[0]} to {exps[-1]}. The maps say nothing about positioning after {exps[-1]}.")
+    if r.get("features"):
+        from . import gexmap
+        try:
+            lines.append(gexmap.text(r["features"]))
+        except Exception as e:   # extra context only: never lose the map over it
+            lines.append(f"(map features not shown: {str(e)[:120]})")
     if r.get("user_notes"):
         lines.append(f"Trader's notes: {r['user_notes']}")
     if r.get("warnings"):
@@ -383,7 +390,7 @@ def _merge(parts):
     return out
 
 
-def read(llm, sym, last_close, paths=(), notes=(), as_of=None, dry_run=False, last_bar_date=None):
+def read(llm, sym, last_close, paths=(), notes=(), as_of=None, dry_run=False, last_bar_date=None, atr=None):
     """Returns (checked read dict or None, stage dict for the report). One reader call per image; notes need no call."""
     images, ntext, files, mtimes = load(paths, notes)
     if not images and not ntext:
@@ -425,5 +432,11 @@ def read(llm, sym, last_close, paths=(), notes=(), as_of=None, dry_run=False, la
     merged["images"] = len(images)
     r = check(merged, sym, last_close, as_of, mtimes, last_bar_date=last_bar_date)
     r["model"], r["files"], r["last_close"] = model, files, last_close
+    if r.get("cells") and last_close and atr:
+        from . import gexmap
+        try:
+            r["features"] = gexmap.features(r["cells"], last_close, r.get("session") or date.today().isoformat(), atr)
+        except Exception as e:   # features are extra context: never lose the map over them
+            r.setdefault("warnings", []).append(f"map features not computed: {str(e)[:120]}")
     status = "ok (used)" if r["use"] else "not used: " + "; ".join(x for x in r["warnings"] if "not used" in x)
     return r, {**stage, "status": status, "output": as_text({**r, "use": True})}

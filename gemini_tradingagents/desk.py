@@ -117,7 +117,7 @@ def run(llm, sym, out_dir, capital=10_000, dry_run=False, only=None, deep=False,
     gmap, gstage = (None, None)
     if gex:
         gmap, gstage = options_map.read(llm, sym, m.get("last_close"), gex.get("paths", ()), gex.get("notes", ()),
-                                        gex.get("as_of"), dry_run, last_bar_date=m.get("date"))
+                                        gex.get("as_of"), dry_run, last_bar_date=m.get("date"), atr=m.get("atr14"))
     if gstage and gstage.get("raw"):   # Gemini's raw answer, to compare with your screenshot
         (Path(out_dir) / f"{sym}-{stamp}-gex-read.json").write_text(json.dumps(gstage["raw"], indent=1), encoding="utf-8")
     gtxt = options_map.as_text(gmap)

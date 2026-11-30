@@ -237,6 +237,24 @@ a Python block, given to Neon and the judge and shown in the report:
 columns (older files get the columns added once), so `score` can later compare outcomes by volatility state. `watch`
 shows the current VIX state and the earnings/expiry flags for each ticker.
 
+## Map features (Python, from the copied cells)
+
+When a heatmap is read, Python now computes the structure the playbook works with and adds a `MAP FEATURES` block
+to the map text (seen by Neon and the judge, and shown in the report). No extra model calls.
+
+- **Expiry layers:** front (up to 7 days: speed, entries, stops), middle (8-30 days: drift, GEX/VEX alignment), back
+  (31-90 days: whether support survives a volatility spike). Expiries beyond 90 days are ignored.
+- **Active zone:** spot +/- ATR14 x sqrt(`GD_HOLD_DAYS`, 10). Nodes outside it are listed as dormant (possible
+  hedges unless they grow).
+- **Sizes relative to the King** (the largest absolute GEX strike): significant = `GD_NODE_SIG` (0.33) of the King or
+  more; air pocket = under `GD_POCKET` (0.10).
+- **Features:** the King (sign, expiry, distance in ATR), the configuration around spot (nearest significant GEX node
+  below and above), floor and ceiling, GEX/VEX alignment near spot (near-term and back), VEX below/above spot per
+  layer, gatekeepers, air pockets, pin zones (+GEX and +VEX at one strike), GEX polarity levels (and whether VEX flips
+  at the same place), stacked opposite-sign nodes ("rug" or "slingshot", with the trigger strike), dormant nodes.
+
+The reader is told explicitly that a cell's sign is its printed minus sign, never its colour.
+
 ## Daily routine: `watch` (free), full runs only when it matters
 
 A full run costs about $2, most of it Neon's research, which changes little from day to day. Each real run now saves
