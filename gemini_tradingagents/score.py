@@ -127,6 +127,12 @@ def table(cs):
 
 
 def report(journal_path, bars_fn):
+    shadow = shadow_report(Path(journal_path).with_name("shadow.csv"), bars_fn)
+    main = _report(journal_path, bars_fn)
+    return main + ("\n\n" + shadow if shadow else "")
+
+
+def _report(journal_path, bars_fn):
     cs = resolve_all(journal_path, bars_fn)
     h = history(cs)
     if not cs:
@@ -151,4 +157,82 @@ def gex_split(cs):
         else:
             lines.append(f"{label:22s} | {0:8d} |      -   |    -   |   -")
     lines.append("Needs 20+ resolved calls on each side before the difference means anything.")
+    return "\n".join(lines)
+
+
+
+def shadow_calls(path):
+    """Shadow trades from reports/shadow.csv; a rerun of the same symbol, source and side on the same day counts once."""
+    p = Path(path)
+    if not p.exists():
+        return []
+    out, seen = [], set()
+    with p.open(encoding="utf-8") as fh:
+        for r in csv.DictReader(fh):
+            e, s, h = _f(r.get("entry")), _f(r.get("stop")), _f(r.get("horizon_days")) or 20
+            try:
+                d = date.fromisoformat((r.get("time_utc") or "")[:10])
+            except ValueError:
+                continue
+            if None in (e, s) or r.get("side") not in ("long", "short") or e == s:
+                continue
+            key = (d, r.get("symbol"), r.get("source"), r.get("side"))
+            if key in seen:
+                continue
+            seen.add(key)
+            kind = "strategy" if str(r.get("source", "")).startswith("strategy") else r.get("source", "")
+            out.append({"date": d, "symbol": r["symbol"], "source": r.get("source", ""), "kind": kind, "side": r["side"],
+                        "entry": e, "stop": s, "horizon": int(h), "gex": r.get("gex_map") == "used"})
+    return out
+
+
+def resolve_shadow(call, bars):
+    """Stop first (filled at the stop, or the open if the bar gapped through it), else exit at the close of the
+    horizon-th bar. Returns (outcome, result in R, date); outcome is win, loss or open."""
+    long_ = call["side"] == "long"
+    e, s, R = call["entry"], call["stop"], abs(call["entry"] - call["stop"])
+    n = 0
+    for b in bars:
+        d = date.fromisoformat(b[0])
+        if d <= call["date"]:
+            continue
+        n += 1
+        o, hi, lo, c = b[1], b[2], b[3], b[4]
+        if long_ and lo <= s:
+            px = min(o, s)
+        elif not long_ and hi >= s:
+            px = max(o, s)
+        elif n >= call["horizon"]:
+            px = c
+        else:
+            continue
+        r_ = ((px - e) if long_ else (e - px)) / R
+        return ("win" if r_ > 0 else "loss"), r_, d
+    return "open", None, None
+
+
+def shadow_report(path, bars_fn):
+    cs = shadow_calls(path)
+    if not cs:
+        return ""
+    cache = {}
+    for c in cs:
+        if c["symbol"] not in cache:
+            try:
+                cache[c["symbol"]] = bars_fn(c["symbol"])
+            except Exception:
+                cache[c["symbol"]] = []
+        c["outcome"], c["r"], c["resolved_on"] = resolve_shadow(c, cache[c["symbol"]])
+    done = [c for c in cs if c["outcome"] in ("win", "loss")]
+    lines = [f"Shadow trades (NO-GO runs; not taken): {len(cs)} recorded · {len(done)} settled · {len(cs) - len(done)} open",
+             "source                         | settled | hit rate | avg R  | with GEX map: settled, avg R"]
+    for kind in sorted({c["kind"] for c in cs}):
+        g = [c for c in done if c["kind"] == kind]
+        gg = [c for c in g if c["gex"]]
+        hr = f"{sum(c['outcome'] == 'win' for c in g) / len(g):8.2f}" if g else "     -  "
+        ar = f"{sum(c['r'] for c in g) / len(g):+6.2f}" if g else "   -  "
+        gx = f"{len(gg)}, {sum(c['r'] for c in gg) / len(gg):+.2f}" if gg else "0, -"
+        lines.append(f"{kind[:30]:30s} | {len(g):7d} | {hr} | {ar} | {gx}")
+    lines.append("Average R above 0 means those NO-GOs gave up profitable trades; below 0 means the desk was right to pass. "
+                 "Needs 20+ settled per source before it means anything.")
     return "\n".join(lines)

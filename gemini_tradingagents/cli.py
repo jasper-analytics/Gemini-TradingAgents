@@ -135,8 +135,11 @@ def main(argv=None):
             print(f"Run cost (list price, before cache discounts): ${cost:.2f}"
                   + (f"   ! above GD_RUN_COST_ALERT ${alert:.2f}: check the Cost table in the report" if cost > alert else ""))
         if not args.dry_run:
-            from .laws import journal
+            from .laws import journal, shadow_journal
             journal(out / "journal.csv", r)
+            shadow_journal(out / "shadow.csv", r)
+            if r.get("shadows"):
+                print(f"Shadow trades recorded (not taken): {len(r['shadows'])} -> {out / 'shadow.csv'}")
         from .pine import write as write_pine
         pine_path = write_pine(r, out, stamp + ("-dryrun" if args.dry_run else ""))
         print(f"TradingView: open Pine Editor, paste {pine_path}, click Add to chart")

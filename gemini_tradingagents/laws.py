@@ -414,3 +414,26 @@ def journal(path, r):
         if new:
             w.writeheader()
         w.writerow({k: ("" if row.get(k) is None else row.get(k)) for k in cols})
+
+
+SHADOW_COLUMNS = ["time_utc", "symbol", "source", "side", "entry", "stop", "horizon_days", "gex_map", "final", "judge_reason"]
+
+
+def shadow_journal(path, r):
+    """One line per shadow trade of a NO-GO run (reports/shadow.csv). Separate from journal.csv: these were not taken."""
+    sh = r.get("shadows") or []
+    if not sh:
+        return
+    p = Path(path)
+    new = not p.exists()
+    gm = r.get("options_map")
+    gex = "" if r.get("options_stage") is None else ("used" if gm and gm.get("use") else "not used")
+    reason = ((r.get("judge") or {}).get("reasons") or [""])[0][:160]
+    with p.open("a", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=SHADOW_COLUMNS, extrasaction="ignore")
+        if new:
+            w.writeheader()
+        for x in sh:
+            w.writerow({"time_utc": r.get("generated"), "symbol": r.get("symbol"), "source": x["source"], "side": x["side"],
+                        "entry": x["entry"], "stop": x["stop"], "horizon_days": os.environ.get("GD_SHADOW_DAYS", "20"),
+                        "gex_map": gex, "final": r.get("final"), "judge_reason": reason})

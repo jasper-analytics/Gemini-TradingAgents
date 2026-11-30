@@ -218,6 +218,16 @@ A trend strategy that exits on a trailing stop or a signal has no profit target,
 
 Any miss is NO-GO. Each backtest block also says whether that strategy's signal is on at the last bar (from the engine's target_positions.csv), and the judge is told to trade only a strategy whose signal is on now, and to use trailing mode, not reward:risk, for strategies that exit on a signal or a trailing stop. The EV and Kelly laws use the backtest's win rate (minus the 5% margin, and never above the judge's p) and win/loss ratio; the fair-value law does not apply without a target. `score` replays the trailing stop on the daily bars after each call (WIN = exit beyond the entry). On TradingView, 1R and 2R are drawn as reference levels and the panel says the exit is a trailing stop.
 
+## Shadow trades: was the NO-GO right?
+
+`score` only learns from GO calls, so a strict desk that keeps saying NO-GO never finds out whether it was right. On every NO-GO run the desk records, in `reports/shadow.csv` (never as orders):
+
+- each backtested strategy whose signal is live on the last bar,
+- the committee's direction, if it wanted a trade,
+- the judge's own trade, if the judge said GO and the rules or laws blocked it.
+
+Each is settled the same way: entry at the last close, stop `GD_SHADOW_STOP_ATR` (2) x ATR14 away (filled at the open if a bar gaps through it), otherwise exit at the close after `GD_SHADOW_DAYS` (20) trading days. A rerun of the same symbol, source and side on the same day counts once. `gemini-tradingagents score` adds a table per source (live strategy, committee, blocked judge trade): settled count, hit rate, average result in R, and the same with your GEX map. An average R above 0 means those NO-GOs gave up profitable trades.
+
 ## See it on TradingView
 
 Every run also writes `reports/<TICKER>_<time>.pine`, a Pine Script v6 indicator with that run's entry, stop, Target 1, Target 2, verdict and panel filled in:

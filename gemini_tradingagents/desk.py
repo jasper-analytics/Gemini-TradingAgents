@@ -196,11 +196,13 @@ def run(llm, sym, out_dir, capital=10_000, dry_run=False, only=None, deep=False,
             ta = float(verdict.get("trail_atr") or 0)
             order.update(trail_atr=ta, trail_amount=round(ta * m["atr14"], 2), max_hold_days=verdict.get("max_hold_days"),
                          strategy=verdict.get("strategy"))
+    shadows = shadow_candidates(final, order, verdict, backtests, com_txt, m) if not dry_run else []
     return {"plan_txt": ptxt, "symbol": sym, "generated": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"), "metrics_txt": mtxt,
             "stages": st, "judge": verdict, "judge_engine": engine, "calc": calc,
             "rules": {"verdict": rv, "reasons": rreasons, "size_factor": factor},
             "laws": {"verdict": lv, "results": lres, "size_factor": lfactor, "numbers": lnums}, "final": final, "order": order,
-            "options_map": gmap, "options_stage": gstage, "agents_file": str(agents_file) if agents_file else None}
+            "options_map": gmap, "options_stage": gstage, "agents_file": str(agents_file) if agents_file else None,
+            "shadows": shadows}
 
 
 def laws_table(r):
@@ -252,6 +254,9 @@ Computed in Python:
 {json.dumps(r['order'], indent=1) if r['order'] else 'none: verdict is ' + r['final']}
 ```
 
+## Shadow trades (recorded, not taken)
+{shadow_text(r)}
+
 ## Your GEX/VEX input
 {options_section(r)}
 
@@ -276,6 +281,44 @@ Direct Gemini calls by gemini-tradingagents:
 
 List prices per 1M tokens (input/output) used here: {price_note()}. Cached input is billed lower by Google, so real cost is at or below these numbers.
 """
+
+
+def shadow_candidates(final, order, verdict, backtests, committee_text, m):
+    """Trades the desk did not take, recorded so `score` can show later whether the NO-GO was right. Never orders.
+    Sources: a backtested strategy whose signal is live on the last bar, the committee's direction, and the judge's
+    own trade when the rules or laws blocked it. Each is settled the same way (see score.resolve_shadow)."""
+    if order or final != "NO-GO":
+        return []
+    last, atr = m.get("last_close"), m.get("atr14")
+    if not last or not atr or atr != atr:
+        return []
+    k = float(os.environ.get("GD_SHADOW_STOP_ATR", "2"))
+    std = lambda side: {"side": side, "entry": round(last, 4), "stop": round(last - k * atr if side == "long" else last + k * atr, 4)}
+    out = []
+    for b in backtests or []:
+        if b.get("signal_now") in ("long", "short"):
+            out.append({"source": f"strategy {b.get('index')}: {b.get('name')}", **std(b["signal_now"])})
+    if committee_text:
+        cdir = laws.committee_view(committee_text)[0]
+        if cdir in ("long", "short"):
+            out.append({"source": "committee", **std(cdir)})
+    if verdict.get("decision") in ("long", "short") and str(verdict.get("verdict", "")).startswith("GO"):
+        try:
+            e, s = float(verdict["entry"]), float(verdict["stop"])
+            out.append({"source": "judge (blocked by rules/laws)", "side": verdict["decision"], "entry": e, "stop": s})
+        except (KeyError, TypeError, ValueError):
+            pass
+    return out
+
+
+def shadow_text(r):
+    sh = r.get("shadows") or []
+    if not sh:
+        return "- none"
+    days = os.environ.get("GD_SHADOW_DAYS", "20")
+    return "\n".join(f"- {x['source']}: {x['side']} from {x['entry']:,.2f}, stop {x['stop']:,.2f}" for x in sh) + (
+        f"\n\nNot orders. `gemini-tradingagents score` settles them (stop, or exit after {days} trading days) to show "
+        "whether the NO-GO was right.")
 
 
 def exit_text(j):
