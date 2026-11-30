@@ -216,7 +216,7 @@ A trend strategy that exits on a trailing stop or a signal has no profit target,
 | Expectancy per trade (win rate x win/loss ratio - loss rate) | > 0 | |
 | Size cut when the biggest positive-GEX strike in the trade's direction, expiring within 6 weeks, is within this many R of entry | 1R -> half size | `GD_GEX_WALL_R`, `GD_GEX_WALL_CUT` |
 
-Any miss is NO-GO. The EV and Kelly laws use the backtest's win rate (minus the 5% margin, and never above the judge's p) and win/loss ratio; the fair-value law does not apply without a target. `score` replays the trailing stop on the daily bars after each call (WIN = exit beyond the entry). On TradingView, 1R and 2R are drawn as reference levels and the panel says the exit is a trailing stop.
+Any miss is NO-GO. Each backtest block also says whether that strategy's signal is on at the last bar (from the engine's target_positions.csv), and the judge is told to trade only a strategy whose signal is on now, and to use trailing mode, not reward:risk, for strategies that exit on a signal or a trailing stop. The EV and Kelly laws use the backtest's win rate (minus the 5% margin, and never above the judge's p) and win/loss ratio; the fair-value law does not apply without a target. `score` replays the trailing stop on the daily bars after each call (WIN = exit beyond the entry). On TradingView, 1R and 2R are drawn as reference levels and the panel says the exit is a trailing stop.
 
 ## See it on TradingView
 

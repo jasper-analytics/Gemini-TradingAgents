@@ -213,6 +213,33 @@ def _equity_stats(path):
             "bh_sharpe": mean / sd * math.sqrt(252) if sd else None, "bh_mdd": mdd}
 
 
+def _signal_now(art_dir):
+    """The strategy's wanted position on the last bar, from target_positions.csv (else positions.csv):
+    (side "long"/"short"/"flat", last bar date, date the current run of that side began, bars held)."""
+    import csv
+    for name in ("target_positions.csv", "positions.csv"):
+        f = art_dir / name
+        if not f.is_file():
+            continue
+        try:
+            rows = list(csv.reader(f.read_text(encoding="utf-8", errors="ignore").splitlines()))
+        except (OSError, csv.Error):
+            continue
+        vals = [(r[0][:10], _f(r[1])) for r in rows[1:] if len(r) > 1 and r[0]]
+        vals = [(d, v) for d, v in vals if v is not None]
+        if not vals:
+            continue
+        sign = lambda v: "long" if v > 1e-9 else "short" if v < -1e-9 else "flat"
+        side, last = sign(vals[-1][1]), vals[-1][0]
+        n, since = 0, last
+        for d, v in reversed(vals):
+            if sign(v) != side:
+                break
+            n, since = n + 1, d
+        return side, last, since, n
+    return None
+
+
 def backtest_summary(run_dir, names=()):
     """One labelled block per backtest Vibe ran (run_dir/**/artifacts/metrics.csv), with its walk-forward result from
     validation.json. Written by Python from the engine's files, so the judge gets every strategy's numbers even when
@@ -262,6 +289,11 @@ def _backtests(run_dir, names=()):
                  f"  buy-and-hold over the same period: total return {pct('benchmark_return')}, max drawdown "
                  f"{pct('risk_xray_max_drawdown')} · excess return {pct('excess_return')} · information ratio "
                  f"{num('information_ratio')}"]
+        sig = _signal_now(mf.parent)
+        if sig:
+            side, last, since, n_ = sig
+            lines.append(f"  signal on the last bar ({last}): " + (f"{side.upper()}, held since {since} ({n_} bars)" if side != "flat"
+                         else f"flat, no position (flat since {since})"))
         eq = _equity_stats(mf.parent / "equity.csv")
         if eq:
             f_ = lambda v, p=True: "n/a" if v is None else (f"{v * 100:+.1f}%" if p else f"{v:.2f}")
@@ -303,7 +335,8 @@ def _backtests(run_dir, names=()):
                             "sharpe": _f(row.get("sharpe")), "cagr": _f(row.get("annual_return")),
                             "max_drawdown": _f(row.get("max_drawdown")),
                             "wf_profitable": _f(wfd.get("profitable_windows")), "wf_windows": _f(wfd.get("n_windows")),
-                            "bh_sharpe": (eq or {}).get("bh_sharpe"), "bh_max_drawdown": (eq or {}).get("bh_mdd")})
+                            "bh_sharpe": (eq or {}).get("bh_sharpe"), "bh_max_drawdown": (eq or {}).get("bh_mdd"),
+                            "signal_now": sig[0] if sig else None, "signal_since": sig[2] if sig else None})
     return blocks, records
 
 

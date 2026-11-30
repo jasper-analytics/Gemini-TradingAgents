@@ -74,7 +74,11 @@ Trading laws (checked again in Python after you; a missing field means NO-GO):
   then judges the trade on that strategy's backtest instead of reward:risk (30+ trades, 2 of 3 walk-forward windows
   profitable, profit factor 1.3+, Sharpe 0.5+, positive expectancy) and halves the size if a large positive-GEX strike
   in the trade's direction, expiring within 6 weeks, lies within 1R of entry. Use the backtest's win rate as p_win.
-  Never pick "trailing" just to get round reward:risk: the strategy must really exit that way.
+  Never pick "trailing" just to get round reward:risk: the strategy must really exit that way. Conversely, when the
+  strategy you follow exits on a signal or a trailing stop, use "trailing" and do not reject it for reward:risk against
+  a target it does not use (such as a GEX level someone else named).
+- Each backtest block says whether that strategy's signal is on at the last bar. Base a trade on a strategy whose
+  signal is on now and in your direction; if none is, the answer is normally no trade (say what would trigger one).
 - Limits are frozen: you may not propose changing risk limits or disabling the kill switch.
 Return JSON: verdict, decision, exit_mode, entry, stop, target, strategy, trail_atr, max_hold_days, p_win, thesis, edge, other_side, invalidation, paid_risks,
 unpaid_risks, confidence, oos_end, backtest_recent_return, backtest_older_return, embargo_bars, max_lookback_bars,

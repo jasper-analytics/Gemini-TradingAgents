@@ -266,3 +266,28 @@ def test_desk_end_to_end_trailing(monkeypatch):
     assert "exit: trailing stop 2.5 x ATR14 from the highest close (strategy 1, time stop 30 days), no fixed target" in md
     s = pine.write(r, out, "x").read_text(encoding="utf-8")
     assert "TRAILING stop 2.5 x ATR" in s and "{{" not in s
+
+
+def test_signal_on_last_bar_is_reported(tmp_path):
+    from gemini_tradingagents import stages
+    from tests.test_parsing import _art
+    run_dir = tmp_path / "runs" / "r7"
+    row = "0.13,-0.504,0.52,2.392,168,0.369,1.32,6.2,0.414,59.91,-0.654,-57.52,-0.85"
+    _art(run_dir / "s1", row)
+    _art(run_dir / "s2", row.replace("168", "65"))
+    (run_dir / "s1" / "artifacts" / "target_positions.csv").write_text(
+        "timestamp,AMD.US\n2026-11-20,0.0\n2026-11-24,1.0\n2026-11-25,1.0\n2026-11-27,1.0\n", encoding="utf-8")
+    (run_dir / "s2" / "artifacts" / "positions.csv").write_text(
+        "timestamp,AMD.US\n2026-11-25,1.0\n2026-11-26,0.0\n2026-11-27,0.0\n", encoding="utf-8")
+    out = stages.backtest_summary(run_dir, ("EMA10 reclaim", "Pullback"))
+    assert "signal on the last bar (2026-11-27): LONG, held since 2026-11-24 (3 bars)" in out
+    assert "signal on the last bar (2026-11-27): flat, no position (flat since 2026-11-26)" in out
+    recs = stages.backtest_records(run_dir, ("EMA10 reclaim", "Pullback"))
+    assert recs[0]["signal_now"] == "long" and recs[1]["signal_now"] == "flat"
+
+
+def test_judge_told_to_use_trailing_for_signal_exits():
+    from gemini_tradingagents import judge
+    t = " ".join(judge.INSTRUCTION.split())
+    assert "do not reject it for reward:risk against a target it does not use" in t
+    assert "whose signal is on now" in t
