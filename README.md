@@ -111,7 +111,7 @@ Tuning the Vibe-Trading backtest in `.env`:
 | `GD_VIBE_NEWS` | 0 | 1 = also fetch 14 days of headlines (costs steps) |
 | `GD_MODEL_COLLECTOR` | gemini-4-hydrogen | `gemini-3.8-flash` has its own rate limit and is cheaper; use it if Hydrogen returns 429 mid-run |
 
-A Vibe-Trading stage that finishes without any backtest numbers shows `ok (no metrics)`, and the judge treats it as no backtest.
+A Vibe-Trading stage that finishes without any backtest numbers shows `ok (no metrics)`, and the judge treats it as no backtest. The report's Vibe-Trading section starts with a summary written by Python from the engine's own files: one block per strategy (CAGR, Sharpe, drawdown, trades, win rate, time invested, buy-and-hold over the same period, walk-forward windows), labelled in-sample.
 
 In `--fast` (and default) runs Vibe-Trading gets a self-contained backtest brief: a ready `config.json` for the ticker (5 years plus a 220-bar warm-up, 5 bps fees, `yfinance` for US stocks, `okx` for `...USDT`), the `SignalEngine` contract, and three allowed tools (write the files, syntax-check, `backtest`). It skips the price summary the desk already computes in Python, runs with its own Python first on PATH, and uses the engine's built-in walk-forward (3 consecutive windows, checked for consistency). That walk-forward has no train/test split or embargo, so rule 15 (purged walk-forward) halves the size of any GO from these runs; `--deep` still asks for the purged version.
 
@@ -172,6 +172,7 @@ Ideas from (no code copied): [voyager67/JaneStreet-Agentic-Skills](https://githu
 | TradingAgents | works from the data pack passed in the question | `TAURIC_API_KEY` lets it fetch filings, statements and news itself (tauric.ai) |
 | ai-hedge-fund plugin | off | `FINANCIAL_DATASETS_API_KEY` (financialdatasets.ai: $20 one-time for 1,000 requests, or $200/month) or an x402 wallet |
 | Judge price metrics | Yahoo Finance chart data, computed in Python | none |
+| US filings for Neon and the judge | off | `SEC_USER_AGENT="Your Name your@email"`: free SEC EDGAR company facts (revenue, net income, EPS, cash, debt, cash flow; last 8 filings) |
 
 Yahoo Finance data is for personal use. gemini-tradingagents fetches data at run time and never stores or redistributes it (`reports/` and caches are git-ignored).
 

@@ -36,7 +36,7 @@ def _patch(mp, seen):
     mp.setenv("GD_MAX_DATA_AGE_DAYS", "100000")   # fake bars are dated January
     mp.setattr(data, "daily_bars", lambda s, days=400: bars)
 
-    def vibe(sym, dry_run=False, deep=False, plan="", iters=None):
+    def vibe(sym, dry_run=False, deep=False, plan="", iters=None, names=()):
         seen["vibe_plan"] = plan
         return {"stage": "vibe_trading", "status": "ok", "model": "m", "command": "c", "output": "vibe_trading says hi", "stderr": ""}
     mp.setattr(stages, "vibe_trading", vibe)
@@ -142,10 +142,10 @@ def test_has_metrics():
 
 def test_no_metrics_status(monkeypatch):
     monkeypatch.setattr(stages, "_run", lambda *a, **k: {"stage": "Vibe-Trading", "status": "ok", "command": "c", "output": "{}", "stderr": ""})
-    monkeypatch.setattr(stages, "_vibe_answer", lambda out, since: "Figures redacted: unverified.")
+    monkeypatch.setattr(stages, "_vibe_answer", lambda out, since, *a: "Figures redacted: unverified.")
     monkeypatch.setattr(stages, "vibe_usage", lambda since: {})
     assert stages.vibe_trading("AAPL", plan="p")["status"] == "ok (no metrics)"
-    monkeypatch.setattr(stages, "_vibe_answer", lambda out, since: "Sharpe 0.64, CAGR 0.12, trades 56")
+    monkeypatch.setattr(stages, "_vibe_answer", lambda out, since, *a: "Sharpe 0.64, CAGR 0.12, trades 56")
     assert stages.vibe_trading("AAPL", plan="p")["status"] == "ok"
 
 
@@ -176,7 +176,7 @@ def test_vibe_runs_with_its_own_python_first_on_path(monkeypatch, tmp_path):
         seen.update(env_extra)
         return {"stage": name, "status": "ok", "command": "c", "output": "Sharpe 1.0 CAGR 0.1", "stderr": ""}
     monkeypatch.setattr(stages, "_run", fake_run)
-    monkeypatch.setattr(stages, "_vibe_answer", lambda out, since: out)
+    monkeypatch.setattr(stages, "_vibe_answer", lambda out, since, *a: out)
     monkeypatch.setattr(stages, "vibe_usage", lambda since: {})
     stages.vibe_trading("AAPL", plan="p")
     assert seen["PATH"] == str(exe.parent) + os.pathsep + "/usr/bin"
@@ -216,3 +216,16 @@ def test_successful_run_with_429_in_output_is_ok(monkeypatch):
     assert stages._run("Vibe-Trading", ["x"], {}, False)["status"] == "ok"
     monkeypatch.setattr(stages.subprocess, "run", lambda *a, **k: sp.CompletedProcess(a, 1, stdout="", stderr="429 RESOURCE_EXHAUSTED"))
     assert stages._run("Vibe-Trading", ["x"], {}, False)["status"] == "quota (429)"
+
+
+def test_sec_facts_reach_neon_and_judge_when_user_agent_set(monkeypatch):
+    _patch(monkeypatch, {})
+    monkeypatch.setenv("SEC_USER_AGENT", "Test test@example.com")
+    monkeypatch.setattr(data, "sec_facts", lambda sym: "SEC EDGAR company facts for TEST: Revenues 2026-09-27 FY 400,000")
+    llm = FakeLLM({"verdict": "NO-GO", "decision": "no trade", "reasons": ["r"]})
+    desk.run(llm, "TEST", _tmp())
+    assert all("SEC EDGAR company facts" in c[2] for c in llm.calls)          # brain and judge both see it
+    monkeypatch.delenv("SEC_USER_AGENT")
+    llm2 = FakeLLM({"verdict": "NO-GO", "decision": "no trade", "reasons": ["r"]})
+    desk.run(llm2, "TEST", _tmp())
+    assert not any("SEC EDGAR" in c[2] for c in llm2.calls)

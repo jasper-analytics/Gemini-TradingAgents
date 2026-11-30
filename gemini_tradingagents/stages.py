@@ -173,32 +173,87 @@ def _vibe_trace_answer(run_id):
         return ""
 
 
-def _vibe_answer(stdout, since):
-    """vibe-trading --json prints only {status, run_id, run_dir, reason}. The answer is the last trace entry of type
-    "answer"; backtest metrics are in <run_dir>/artifacts/metrics.csv. Falls back to the newest session transcript."""
+def _f(x):
+    try:
+        return float(x)
+    except (TypeError, ValueError):
+        return None
+
+
+def backtest_summary(run_dir, names=()):
+    """One labelled block per backtest Vibe ran (run_dir/**/artifacts/metrics.csv), with its walk-forward result from
+    validation.json. Written by Python from the engine's files, so the judge gets every strategy's numbers even when
+    Vibe's own answer is empty or redacted."""
+    import csv
+    root = Path(run_dir or "")
+    files = sorted(p for p in root.rglob("metrics.csv") if p.parent.name == "artifacts") if root.is_dir() else []
+    blocks = []
+    for n, mf in enumerate(files):
+        try:
+            row = next(csv.DictReader(mf.read_text(encoding="utf-8", errors="ignore").splitlines()))
+        except (StopIteration, csv.Error):
+            continue
+        sub_ = mf.parent.parent.relative_to(root).as_posix() or "."
+        idx = int(sub_[1:]) - 1 if sub_[:1] == "s" and sub_[1:].isdigit() else n
+        label = names[idx] if 0 <= idx < len(names) else sub_
+        pct = lambda k: "n/a" if _f(row.get(k)) is None else f"{_f(row[k]) * 100:+.1f}%"
+        num = lambda k, d=2: "n/a" if _f(row.get(k)) is None else f"{_f(row[k]):.{d}f}"
+        lines = [f"Strategy {idx + 1}: {label}  [{sub_}]",
+                 f"  CAGR {pct('annual_return')} · Sharpe {num('sharpe')} · max drawdown {pct('max_drawdown')} · "
+                 f"total return {pct('total_return')}",
+                 f"  trades {num('trade_count', 0)} · win rate {pct('win_rate')} · profit factor {num('profit_factor')} · "
+                 f"avg holding {num('avg_holding_days', 1)} days · time invested {pct('risk_xray_avg_invested')}",
+                 f"  buy-and-hold over the same period: total return {pct('benchmark_return')}, max drawdown "
+                 f"{pct('risk_xray_max_drawdown')} · excess return {pct('excess_return')} · information ratio "
+                 f"{num('information_ratio')}"]
+        vf = mf.parent / "validation.json"
+        try:
+            wf = json.loads(vf.read_text(encoding="utf-8")).get("walk_forward") if vf.is_file() else None
+        except (json.JSONDecodeError, OSError):
+            wf = None
+        if isinstance(wf, dict) and "n_windows" in wf:
+            per = ", ".join(f"{_f(w.get('return')) * 100:+.1f}%" for w in wf.get("windows", []) if _f(w.get("return")) is not None)
+            lines.append(f"  walk-forward: {wf.get('profitable_windows')}/{wf.get('n_windows')} consecutive windows "
+                         f"profitable (returns {per or 'n/a'}; mean Sharpe {wf.get('sharpe_mean', 'n/a')})")
+        else:
+            lines.append("  walk-forward: not reported")
+        blocks.append("\n".join(lines))
+    if not blocks:
+        return ""
+    return ("BACKTEST RESULTS (read by Python from Vibe-Trading's engine files; IN-SAMPLE over the whole period. "
+            "The walk-forward splits that same period into consecutive windows to check consistency: it is not an "
+            "out-of-sample test)\n" + "\n".join(blocks))
+
+
+def _vibe_answer(stdout, since, names=()):
+    """vibe-trading --json prints only {status, run_id, run_dir, reason}. The answer text is the last trace entry of
+    type "answer" (or, failing that, the newest session transcript); the numbers come from every backtest's
+    artifacts via backtest_summary(). Both are returned, so neither hides the other."""
+    run_id, run_dir = None, None
     for line in reversed(stdout.strip().splitlines()):
         try:
             j = json.loads(line)
         except json.JSONDecodeError:
             continue
-        ans = _vibe_trace_answer(j["run_id"]) if j.get("run_id") else ""
-        mfile = Path(j.get("run_dir") or "") / "artifacts" / "metrics.csv"
-        if mfile.is_file():
-            ans += "\n\nBacktest metrics (artifacts/metrics.csv):\n" + mfile.read_text(encoding="utf-8", errors="ignore")[:4000]
-        if ans.strip():
-            return ans
+        run_id, run_dir = j.get("run_id"), j.get("run_dir")
         break
-    sessions = sorted((p for p in (vibe_home() / "sessions").glob("*/transcript_*.jsonl") if p.stat().st_mtime >= since),
-                      key=lambda p: p.stat().st_mtime)
-    for t in reversed(sessions):
-        for line in reversed(t.read_text(encoding="utf-8", errors="ignore").splitlines()):
-            try:
-                m = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if m.get("role") == "assistant" and isinstance(m.get("content"), str) and m["content"].strip():
-                return m["content"]
-    return ""
+    text = _vibe_trace_answer(run_id) if run_id else ""
+    if not text.strip():
+        sessions = sorted((p for p in (vibe_home() / "sessions").glob("*/transcript_*.jsonl") if p.stat().st_mtime >= since),
+                          key=lambda p: p.stat().st_mtime)
+        for t in reversed(sessions):
+            for line in reversed(t.read_text(encoding="utf-8", errors="ignore").splitlines()):
+                try:
+                    m = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if m.get("role") == "assistant" and isinstance(m.get("content"), str) and m["content"].strip():
+                    text = m["content"]
+                    break
+            if text.strip():
+                break
+    summary = backtest_summary(run_dir, names) if run_dir else ""
+    return "\n\n".join(x for x in (summary, text.strip() and "Vibe-Trading's own answer:\n" + text.strip()) if x)
 
 
 def vibe_usage(since):
@@ -238,7 +293,7 @@ def has_metrics(text):
     return False
 
 
-def vibe_trading(sym, dry_run=False, deep=False, plan="(no plan: test a 20/50 SMA crossover)", iters=None):
+def vibe_trading(sym, dry_run=False, deep=False, plan="(no plan: test a 20/50 SMA crossover)", iters=None, names=()):
     import time
     since = time.time() - 1
     iters = str(iters or os.environ.get("GD_VIBE_MAX_ITER", "30" if deep else "10"))
@@ -249,7 +304,7 @@ def vibe_trading(sym, dry_run=False, deep=False, plan="(no plan: test a 20/50 SM
     r = _run("Vibe-Trading", cmd, env, dry_run)
     r["model"] = model_for("collector")
     if not dry_run:
-        r["output"] = (_vibe_answer(r["output"], since) or r["output"])[-KEEP:]
+        r["output"] = (_vibe_answer(r["output"], since, names) or r["output"])[-KEEP:]
         r["usage"] = vibe_usage(since)
         if r["status"] == "ok" and not has_metrics(r["output"]):
             r["status"] = "ok (no metrics)"   # finished, but no backtest numbers came back: not evidence
@@ -346,6 +401,16 @@ def neon_prompt(sym, pack):
     return TA_PROMPT.format(sym=sym, pack=pack[:24_000])
 
 
+def ta_usage(text):
+    """Tokens from TradingAgents' summary line, e.g. "2m 54s, 129k tokens in, 16.7k out", for the cost table."""
+    m = re.search(r"([\d.]+)\s*([kM]?)\s*tokens in,\s*([\d.]+)\s*([kM]?)\s*out", text or "")
+    if not m:
+        return None
+    scale = {"": 1, "k": 1_000, "M": 1_000_000}
+    return {"input_tokens": int(float(m.group(1)) * scale[m.group(2)]), "output_tokens": int(float(m.group(3)) * scale[m.group(4)]),
+            "cache_read_tokens": 0, "calls": 1}
+
+
 def trading_agents(sym, pack="", dry_run=False):
     return trading_agents_raw(neon_prompt(sym, pack), dry_run)
 
@@ -374,4 +439,7 @@ def trading_agents_raw(q, dry_run=False):
                f'~/.local/bin/tradingagents -p "$GD_TA_Q" --model google/{model} --reasoning {reasoning} --limit question.time=20m']
     r = _run("TradingAgents", cmd, env, dry_run)
     r["model"] = model
+    u = ta_usage((r.get("stderr") or "") + "\n" + (r.get("output") or "")[-400:])
+    if u:
+        r["usage"] = u
     return r

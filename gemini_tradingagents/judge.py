@@ -87,12 +87,16 @@ async def _adk(model, prompt):
     agent = LlmAgent(name="carbon_judge", model=model, instruction=INSTRUCTION, output_schema=SCHEMA)
     runner = InMemoryRunner(agent=agent, app_name="gemini-tradingagents")
     session = await runner.session_service.create_session(app_name="gemini-tradingagents", user_id="desk")
-    text = ""
+    text, usage = "", [0, 0]
     async for ev in runner.run_async(user_id="desk", session_id=session.id,
                                      new_message=types.Content(role="user", parts=[types.Part(text=prompt)])):
+        um = getattr(ev, "usage_metadata", None)
+        if um:   # count each model response once
+            usage[0] += int(getattr(um, "prompt_token_count", 0) or 0)
+            usage[1] += int(getattr(um, "candidates_token_count", 0) or 0) + int(getattr(um, "thoughts_token_count", 0) or 0)
         if ev.is_final_response() and ev.content and ev.content.parts:
             text = "".join(p.text or "" for p in ev.content.parts)
-    return text
+    return text, usage
 
 
 def judge(llm, sym, metrics_txt, stages, mandate, dry_run=False):
@@ -105,6 +109,8 @@ def judge(llm, sym, metrics_txt, stages, mandate, dry_run=False):
         import google.adk  # noqa: F401
     except ImportError:
         return parse_json(llm.ask("judge", model, INSTRUCTION, prompt, schema=SCHEMA)), "gemini_tradingagents.llm (google-adk not installed)"
-    text = asyncio.run(_adk(model, prompt))
-    llm.usage.add("judge (ADK; tokens in ADK logs)", model, 0, 0, 0.0)
+    import time
+    t0 = time.time()
+    text, (tin, tout) = asyncio.run(_adk(model, prompt))
+    llm.usage.add("judge (ADK)", model, tin, tout, time.time() - t0)
     return parse_json(text), "google-adk LlmAgent"

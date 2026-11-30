@@ -100,7 +100,13 @@ def run(llm, sym, out_dir, capital=10_000, dry_run=False, only=None, deep=False,
     if gstage and gstage.get("raw"):   # Gemini's raw answer, to compare with your screenshot
         (Path(out_dir) / f"{sym}-{stamp}-gex-read.json").write_text(json.dumps(gstage["raw"], indent=1), encoding="utf-8")
     gtxt = options_map.as_text(gmap)
-    ctx = mtxt + ("\n\n" + gtxt if gtxt else "")   # what Neon and Carbon read: Python metrics + your map
+    sec = ""
+    if os.environ.get("SEC_USER_AGENT") and not data.is_crypto(sym) and not dry_run:
+        try:   # free US filings data (SEC EDGAR); needs SEC_USER_AGENT="Your Name your@email" in .env
+            sec = data.sec_facts(sym)
+        except Exception as e:
+            sec = f"SEC filings not loaded: {str(e)[:120]}"
+    ctx = mtxt + ("\n\n" + gtxt if gtxt else "") + ("\n\n" + sec if sec else "")   # what Neon and Carbon read
     todo = only or ["brain", "vibe", "committee"] + (["aihf"] if stages.has_aihf_data() else [])
     st = []
     # 1. Neon is the brain and runs first: thesis + test plan
@@ -115,14 +121,16 @@ def run(llm, sym, out_dir, capital=10_000, dry_run=False, only=None, deep=False,
     iters = os.environ.get("GD_VIBE_MAX_ITER_FAST", "4") if fast else None
     with ThreadPoolExecutor(2) as ex:
         # Vibe backtests only Neon's first GD_VIBE_MAX_STRATEGIES strategies (default 2) so it can finish its steps
-        vplan = brain.plan_text(plan, int(os.environ.get("GD_VIBE_MAX_STRATEGIES", "2")))
-        f_vibe = ex.submit(stages.vibe_trading, sym, dry_run, deep, vplan, iters) if "vibe" in todo else None
+        nmax = int(os.environ.get("GD_VIBE_MAX_STRATEGIES", "2"))
+        vplan = brain.plan_text(plan, nmax)
+        vnames = tuple(x.get("name", "?") for x in plan.get("strategies", [])[:nmax])
+        f_vibe = ex.submit(stages.vibe_trading, sym, dry_run, deep, vplan, iters, vnames) if "vibe" in todo else None
         f_com = ex.submit(stages.committee, sym, dry_run) if "committee" in todo and not fast else None
         vibe = f_vibe.result() if f_vibe else {"stage": "Vibe-Trading", "status": "not run", "output": "", "model": ""}
         com = f_com.result() if f_com else None
     if "vibe" in todo:
         st.append(vibe)
-    pack_md = data_pack(sym, mtxt, vibe, out_dir, stamp, ptxt, gtxt)
+    pack_md = data_pack(sym, mtxt + ("\n\n" + sec if sec else ""), vibe, out_dir, stamp, ptxt, gtxt)
     if com:
         st.append(com)
     if fast and "committee" in todo:
@@ -238,7 +246,7 @@ Computed in Python:
 Direct Gemini calls by gemini-tradingagents:
 {usage_table}
 
-List prices per 1M tokens: Hydrogen $1.50/$7.50, Argon and Carbon $2/$10 (until Nov 30 2026), Neon $3/$15. Cached input is billed lower by Google, so real cost is at or below these numbers. On the free tier (Hydrogen) the actual cost is $0.
+List prices per 1M tokens (input/output) used here: {price_note()}. Cached input is billed lower by Google, so real cost is at or below these numbers.
 """
 
 
@@ -252,6 +260,11 @@ def options_section(r):
     body = s.get("output") or s.get("stderr") or "(no output)"
     return head + "\n\n```\n" + body[:4000] + "\n```" + ("" if not g or g.get("use") else
         "\n\nThis map was NOT passed to Neon or the judge.")
+
+
+def price_note():
+    from .roles import PRICES
+    return "; ".join(f"{m} ${p[0]:g}/${p[1]:g}" for m, p in PRICES.items())
 
 
 def tool_cost_table(stages_):
