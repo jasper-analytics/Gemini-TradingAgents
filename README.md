@@ -278,6 +278,13 @@ polarity level: buy the re-test) and a **rug-risk warning** when a strategy is l
 is rising or spiking. Full runs ignore today's unfinished bar during US hours, like `watch` (Vibe-Trading's own
 backtest data is fetched separately, so run after the US close).
 
+**Shelf life:** a floor or King that lives mostly in the front week (expiries within 7 days) fades once those
+expire. MAP FEATURES shows how much of each is front-week and what is left after, plus the floor after the front
+week; the read warns (`floor_expiring`, `king_expiring`) and never gives the aggressive tier on a fading shelf.
+The aggressive tier also needs at least `GD_MIN_REWARD_RISK` (1.5) R to the next node, and any tier is cut to
+"reduced" under 1R. A playbook B tag more than 0.5 ATR above the floor gets `not_at_shelf`: the entry is a tap of
+the floor.
+
 **Observe mode:** the read is not given to the judge and changes no verdict. Labels become size factors, vetoes or GO
 reasons only after `score` shows they help on your tickers.
 

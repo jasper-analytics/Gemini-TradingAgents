@@ -152,6 +152,19 @@ def features(cells, spot, session, atr, hold_days=None):
             stacks.append({"lower": k1, "upper": k2, "type": "rug (+GEX over -GEX)" if s2 > 0 else "slingshot (-GEX over +GEX)",
                            "inner": inner})
     f["stacked_nodes"] = stacks
+    g_front = _totals(cs, "GEX", ("front",))
+    g_later = _totals(cs, "GEX", ("middle", "back"))
+    def life(k, total):
+        if k is None:
+            return None
+        fr, after = g_front.get(k, 0.0), g_later.get(k, 0.0)
+        exp = total != 0 and (_sgn(after, pocket) != _sgn(total) or abs(after) < 0.5 * abs(total))
+        return {"strike": k, "front_k": round(fr, 1), "after_front_k": round(after, 1), "expiring": bool(exp)}
+    f["shelf_life"] = {"floor": life(f["floor"], g_near.get(f["floor"], 0.0) if f["floor"] is not None else 0.0),
+                       "king": life(king_k, king_v),
+                       "ceiling": life(f["ceiling"], g_near.get(f["ceiling"], 0.0) if f["ceiling"] is not None else 0.0)}
+    later_b = [k for k in g_later if inzone(k) and k < spot and g_later[k] >= sig]
+    f["floor_after_front"] = max(later_b, key=lambda k: g_later[k]) if later_b else None
     f["dormant"] = [{"strike": k, "sign": _s(_sgn(g_all[k])), "share_of_king": round(abs(g_all[k]) / abs(king_v), 2)}
                     for k in sorted(g_all) if abs(g_all[k]) >= sig and not inzone(k)]
     return f
@@ -179,6 +192,13 @@ def text(f):
         v = f["vex"].get(name)
         if v:
             lines.append(f"VEX {name} layer in zone: below spot {v['below']} ({v['below_k']:,.0f}K), above {v['above']} ({v['above_k']:,.0f}K)")
+    sl = f.get("shelf_life") or {}
+    ex = [f"{name} {x['strike']:g} ({x['front_k']:,.0f}K of it in the front week; {x['after_front_k']:,.0f}K after)"
+          for name, x in sl.items() if x and x["expiring"]]
+    if ex:
+        fa = f.get("floor_after_front")
+        lines.append("Shelf life: mostly front-week, so it fades after this week's expiries: " + "; ".join(ex)
+                     + f". Floor after the front week: {'none significant' if fa is None else format(fa, 'g')}")
     if f["gatekeepers"]:
         lines.append("Gatekeepers between spot and the King: " + ", ".join(f"{g['strike']:g} ({g['sign']}, {g['share_of_king']:.0%} of King)" for g in f["gatekeepers"]))
     if f["air_pockets"]:

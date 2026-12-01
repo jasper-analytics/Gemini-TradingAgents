@@ -6,6 +6,7 @@ size tier, reward to the next exhaustion area, warnings and "revisit if" levels.
 
 OBSERVE MODE: the read is shown in the report and stored with the run, but it is not given to the judge and does
 not change any verdict. A label becomes a size factor, veto or GO reason only after `score` shows it pays."""
+import os
 import re
 
 DIP = re.compile(r"pull ?back|dip|oversold|rsi|mean.?revers|revert|bounce|support|reversal", re.I)
@@ -189,19 +190,21 @@ def read(f, vol, cand, bars=None, atr=None):
         elif flip_below and not chase:
             tag = "C polarity pullback"
     out["playbook"] = tag
-    # size tier (observe only; would multiply the desk's size and stay under its hard limit)
-    key_in_zone = f.get("floor") is not None if long_ else f.get("ceiling") is not None
-    if not key_in_zone:
-        tier = "speculative (no significant node in the active zone)"
-    elif fit.startswith("supported") and f["king"]["in_zone"] and not stress and tag in ("A pit reversal", "B shelf drift"):
-        tier = "aggressive (King in zone, vol aligned, pullback entry)"
-    elif fit.startswith("supported"):
-        tier = "standard"
-    elif fit.startswith("against"):
-        tier = "none"
-    else:
-        tier = "reduced"
-    out["size_tier"] = tier
+    # shelf life: a floor or King that lives mostly in the front week fades after it expires
+    sl = f.get("shelf_life") or {}
+    shelf_fades = False
+    if long_:
+        for name in ("floor", "king"):
+            x = sl.get(name)
+            if x and x["expiring"] and abs(x["strike"] - f["spot"]) <= 2 * atr:
+                shelf_fades = True
+                fa = f.get("floor_after_front")
+                _w(out, f"{name}_expiring", f"{name} {x['strike']:g} is mostly front-week GEX ({x['after_front_k']:,.0f}K after "
+                   f"this week's expiries): it supports only until then; floor after: {'none' if fa is None else format(fa, 'g')}")
+        fl = f.get("floor")
+        if tag == "B shelf drift" and fl is not None and f["spot"] - fl > 0.5 * atr:
+            _w(out, "not_at_shelf", f"price is {(f['spot'] - fl) / atr:.1f} ATR above the floor {fl:g}: the B entry is a tap of the floor, not here")
+    min_rr = float(os.environ.get("GD_MIN_REWARD_RISK") or 1.5)
     # reward to the next exhaustion area
     nxt = _next_node(f, entry or f["spot"], side)
     out["next_node"] = nxt
@@ -209,6 +212,22 @@ def read(f, vol, cand, bars=None, atr=None):
         out["reward_r"] = round(abs(nxt - entry) / abs(entry - stop), 2)
     else:
         out["reward_r"] = None
+    # size tier (observe only; would multiply the desk's size and stay under its hard limit)
+    key_in_zone = f.get("floor") is not None if long_ else f.get("ceiling") is not None
+    if not key_in_zone:
+        tier = "speculative (no significant node in the active zone)"
+    elif (fit.startswith("supported") and f["king"]["in_zone"] and not stress and tag in ("A pit reversal", "B shelf drift")
+          and not shelf_fades and (out["reward_r"] or 0) >= min_rr):
+        tier = "aggressive (King in zone, vol aligned, pullback entry)"
+    elif fit.startswith("supported"):
+        tier = "standard"
+    elif fit.startswith("against"):
+        tier = "none"
+    else:
+        tier = "reduced"
+    if tier.startswith(("aggressive", "standard")) and out["reward_r"] is not None and out["reward_r"] < 1.0:
+        tier = f"reduced (only {out['reward_r']:g}R to the next node)"
+    out["size_tier"] = tier
     # revisit-if levels
     if long_ and stress:
         out["revisit_if"].append("VIX curls down (two closes under its 5-day peak)")

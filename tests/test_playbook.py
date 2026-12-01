@@ -47,7 +47,8 @@ def test_built_map_dip_buy_is_against():
 def test_shelf_drift_supported():
     f = tweak(feats(), alignment="+GEX / +VEX", floor=99.0)
     r = playbook.read(f, vol("falling"), DIP)
-    assert r["fit"] == "supported (+GEX/+VEX, calm)" and r["playbook"] == "B shelf drift" and r["size_tier"] == "standard"
+    assert r["fit"] == "supported (+GEX/+VEX, calm)" and r["playbook"] == "B shelf drift"
+    assert r["size_tier"] == "reduced (only 0.75R to the next node)"     # supported, but too little room to 103
     assert "daily low taps the floor 99 and closes above it" in r["revisit_if"]
 
 
@@ -116,3 +117,17 @@ def test_real_aapl_map_no_false_pit_and_no_dip_tags_for_trend():
     assert c["playbook"] == "none"                      # the -GEX at 362.5-365 is above spot: not a pit
     assert m["playbook"] == "none" and not m["size_tier"].startswith("aggressive")
     assert c["next_node"] == 365 and c["reward_r"] == 0.42
+
+
+def test_shelf_life_front_week_floor_and_tier_caps():
+    # floor 98 lives in the front week (+900K) and turns negative after it (-300K); 104 is the later ceiling
+    cs = [{"kind": "GEX", "strike": 98, "expiry": "2026-12-02", "value_k": 900}, {"kind": "GEX", "strike": 98, "expiry": "2026-12-18", "value_k": -300},
+          {"kind": "GEX", "strike": 96, "expiry": "2026-12-18", "value_k": 400}, {"kind": "GEX", "strike": 104, "expiry": "2026-12-18", "value_k": 500},
+          {"kind": "VEX", "strike": 98, "expiry": "2026-12-18", "value_k": 1000}, {"kind": "VEX", "strike": 104, "expiry": "2026-12-18", "value_k": 800}]
+    f = gexmap.features(cs, 100.0, "2026-12-01", 2.0, hold_days=10)
+    assert f["floor"] == 98 and f["shelf_life"]["floor"] == {"strike": 98, "front_k": 900.0, "after_front_k": -300.0, "expiring": True}
+    assert f["floor_after_front"] == 96 and "Shelf life" in gexmap.text(f) and "Floor after the front week: 96" in gexmap.text(f)
+    f2 = tweak(f, alignment="+GEX / +VEX")
+    r = playbook.read(f2, vol("falling"), {**DIP, "entry": 100.0, "stop": 98.5})
+    assert r["playbook"] == "B shelf drift" and "floor_expiring" in r["warning_codes"] and "not_at_shelf" in r["warning_codes"]
+    assert r["reward_r"] == 2.67 and r["size_tier"] == "standard"        # room enough, but no aggressive tier on a fading shelf

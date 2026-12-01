@@ -21,7 +21,7 @@ def test_labels_reach_shadow_and_journal(tmp_path):
     laws.shadow_journal(tmp_path / "shadow.csv", r)
     laws.journal(tmp_path / "journal.csv", r)
     s = list(csv.DictReader((tmp_path / "shadow.csv").open(encoding="utf-8")))[0]
-    assert (s["fit"], s["playbook"], s["size_tier"], s["alignment"]) == ("supported", "B", "standard", "+GEX / +VEX")
+    assert (s["fit"], s["playbook"], s["size_tier"], s["alignment"]) == ("supported", "B", "reduced", "+GEX / +VEX")
     assert s["phase"] == "5" and "king_dormant" in s["warnings"]
     j = list(csv.DictReader((tmp_path / "journal.csv").open(encoding="utf-8")))[0]
     assert j["alignment"] == "+GEX / +VEX" and j["fit"] == ""          # no judge trade: structure labels only
