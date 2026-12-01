@@ -58,3 +58,15 @@ def test_run_map_logs_compares_and_updates_watch_state(tmp_path, monkeypatch):
     assert (d / "2026-12-03.json").exists() and (d / "2026-12-03.md").exists()
     st = json.loads((tmp_path / "watch" / "QQQ.json").read_text())
     assert st["map_logged"] == "2026-12-03" and st["read"]["floor"] == 98
+
+
+def test_cash_index_symbols_map_to_yahoo(monkeypatch):
+    from gemini_tradingagents import data
+    seen = []
+    def fake_get(url):
+        seen.append(url)
+        return {"chart": {"result": [{"meta": {"shortName": "S&P 500"}, "timestamp": [1764547200],
+                                      "indicators": {"quote": [{"open": [1], "high": [2], "low": [0.5], "close": [1.5], "volume": [0]}]}}]}}
+    monkeypatch.setattr(data, "_get", fake_get)
+    data.daily_bars("spx")
+    assert "%5EGSPC" in seen[0]

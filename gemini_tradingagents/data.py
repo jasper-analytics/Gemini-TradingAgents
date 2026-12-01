@@ -29,6 +29,9 @@ def is_crypto(symbol):
     return symbol.upper().endswith("USDT")
 
 
+INDEX_SYMBOLS = {"SPX": "^GSPC", "NDX": "^NDX", "RUT": "^RUT", "DJI": "^DJI", "VIX": "^VIX"}
+
+
 def daily_bars(symbol, days=400):
     """Return list of (date, open, high, low, close, volume), oldest first."""
     s = symbol.upper()
@@ -42,7 +45,8 @@ def daily_bars(symbol, days=400):
         LAST_NAME[s] = s[:-4]
         return [(datetime.fromtimestamp(k[0] / 1000, timezone.utc).date().isoformat(), float(k[1]), float(k[2]), float(k[3]), float(k[4]), float(k[5])) for k in raw]
     rng = "10y" if days > 520 else "2y" if days > 260 else "1y"
-    raw = _get(f"https://query1.finance.yahoo.com/v8/finance/chart/{urllib.parse.quote(s)}?range={rng}&interval=1d")
+    ys = INDEX_SYMBOLS.get(s, s)        # cash indexes have caret symbols on Yahoo (SPX is ^GSPC)
+    raw = _get(f"https://query1.finance.yahoo.com/v8/finance/chart/{urllib.parse.quote(ys)}?range={rng}&interval=1d")
     res = raw["chart"]["result"][0]
     LAST_NAME[s] = res["meta"].get("longName") or res["meta"].get("shortName") or s
     q = res["indicators"]["quote"][0]
