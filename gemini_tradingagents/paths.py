@@ -258,9 +258,12 @@ def svg(sym, bars, f, cells, sc, regime):
     return e, (W, H, L, R, T, B, pw, xs, y, ymin, ymax, x0, proj, lv, g, closes_all)
 
 
-STYLE = """body{font-family:Helvetica,Arial,sans-serif;margin:18px;color:#222;max-width:1160px}table{border-collapse:collapse;margin:8px 0 16px}
-td,th{border:1px solid #ddd;padding:4px 8px;font-size:13px;text-align:left;vertical-align:top}th{background:#f5f5f5}
-.note{color:#666;font-size:12px}"""
+STYLE = """body{font-family:Helvetica,Arial,sans-serif;font-size:13px;line-height:1.45;margin:18px;color:#222;max-width:1160px}
+h1{font-size:22px}h2{font-size:18px;margin:14px 0 4px}h3{font-size:15px;margin:16px 0 6px}
+table{border-collapse:collapse;margin:8px 0 16px}td,th{border:1px solid #ddd;padding:4px 8px;font-size:13px;text-align:left;vertical-align:top}
+th{background:#f5f5f5;font-weight:600}ul{margin:6px 0;padding-left:20px}li{margin:2px 0}
+code,pre,.mono{font-family:Menlo,Consolas,monospace;font-size:12px}.note{color:#666;font-size:12px}
+svg text{font-family:Helvetica,Arial,sans-serif}"""
 
 NOTE = """<p class="note">Grey bands: air pockets (little positioning, price moves through quickly). Blue cone: expected range,
 spot &plusmn; ATR &times; &radic;days. Dashed gold lines: the King's and pins' expiries. Level labels: strike (sign, net

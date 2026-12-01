@@ -203,7 +203,7 @@ def tab_html(sym, info, prev, week, run, wlines):
     else:
         out.append("<li class='note'>No full run in the last 7 days.</li>")
     for x in wlines or []:
-        out.append(f"<li class='mono'>{esc(x.strip())}</li>")
+        out.append(f"<li>watch: {esc(x.strip())}</li>")
     out.append("</ul>")
     return "\n".join(out)
 
@@ -284,8 +284,8 @@ def build(out_dir, session, infos, watch_text="", backdrop=None, skipped=()):
 .tabs button{{border:1px solid #ccc;background:#f7f7f7;padding:5px 10px;margin:2px;cursor:pointer;border-radius:4px}}
 .tabs button.on{{background:#222;color:#fff;border-color:#222}}.pane{{display:none}}.pane.on{{display:block}}
 .warn{{color:#a15c00}}.up{{color:#1e8449;font-weight:bold}}.down{{color:#c0392b;font-weight:bold}}
-.mono{{font-family:Menlo,monospace;font-size:12px}}pre{{white-space:pre-wrap;font-size:12px}}</style></head><body>
-<h1 style="margin:0 0 4px">Desk report · {esc(session)}</h1>
+pre{{white-space:pre-wrap}}.tabs button{{font:inherit}}</style></head><body>
+<h1 style="margin:0 0 6px">Desk report · {esc(session)}</h1>
 <div class="tabs">{buttons}</div>
 {panes}
 {paths.NOTE}

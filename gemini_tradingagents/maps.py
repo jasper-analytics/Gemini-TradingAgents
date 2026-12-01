@@ -249,21 +249,7 @@ def daily(llm, session, out_dir="reports", time_et="16:00", symbols=None, now=No
         out += [f"  expiry week: {w}" for w in info.get("expiry_week") or []]
         out += ["  " + c.strip() for c in info.get("changes") or []]
     # tickers mapped recently but not today: a tab from their last map
-    bars_fn = bars_fn or (lambda s: data.daily_bars(s))
-    mroot = Path(out_dir) / "maps"
-    for d in (sorted(mroot.iterdir()) if mroot.is_dir() else []):
-        sym = d.name
-        if sym in infos or not d.is_dir():
-            continue
-        log = market.latest(out_dir, sym, session)
-        if not log or not log.get("features"):
-            continue
-        try:
-            bars = bars_fn(sym)
-        except Exception:
-            continue
-        infos[sym] = {"cur": log, "bars": bars, "summary": market.summarize(log), "stale": True, "warnings": [],
-                      "changes": [], "expiry_week": playbook.expiry_week(log["features"]), "use": log.get("use")}
+    infos.update(infos_from_logs(out_dir, session, exclude=set(infos), bars_fn=bars_fn))
     b = market.backdrop(out_dir, session)
     out += ["", "## Market backdrop", market.text(b)]
     out += ["", f"Reader cost today: ${spent() - cost0:.2f} (list price, budget ${budget:g})"]
@@ -275,6 +261,43 @@ def daily(llm, session, out_dir="reports", time_et="16:00", symbols=None, now=No
         out += [f"(report not written: {str(e)[:200]})"]
     out += ["", wtxt]
     return "\n".join(out)
+
+
+def infos_from_logs(out_dir, session, exclude=(), bars_fn=None):
+    """Report entries built from logged maps (no reading): each ticker's newest map up to 7 days before session,
+    marked stale when it is not from session itself."""
+    from . import data, market
+    from .watch import finished_bars
+    bars_fn = bars_fn or (lambda s: finished_bars(s, data.daily_bars(s))[0])
+    out = {}
+    mroot = Path(out_dir) / "maps"
+    for d in (sorted(mroot.iterdir()) if mroot.is_dir() else []):
+        sym = d.name
+        if sym in exclude or not d.is_dir():
+            continue
+        log = market.latest(out_dir, sym, session)
+        if not log or not log.get("features"):
+            continue
+        try:
+            bars = bars_fn(sym)
+        except Exception:
+            continue
+        bars = [b for b in bars if b[0] <= log["session"]] or bars      # the chart ends on the map's session
+        out[sym] = {"cur": log, "bars": bars, "summary": market.summarize(log), "stale": log["session"] != session,
+                    "warnings": log.get("warnings") or [], "changes": changes(previous(out_dir, sym, log["session"]), log),
+                    "expiry_week": playbook.expiry_week(log["features"]), "use": log.get("use")}
+    return out
+
+
+def rebuild(session, out_dir="reports", bars_fn=None, watch_fn=None):
+    """`report SESSION`: rebuild reports/daily/<session>.html from the logged maps, without reading any screenshot."""
+    from . import market, report
+    infos = infos_from_logs(out_dir, session, bars_fn=bars_fn)
+    if not infos:
+        return f"No logged maps up to 7 days before {session} in {out_dir}/maps/."
+    wtxt = (watch_fn or _watch)(out_dir)
+    p = report.write(out_dir, session, infos, wtxt, market.backdrop(out_dir, session))
+    return f"Report rebuilt from {len(infos)} logged map(s), no model calls: {p}"
 
 
 def _watch(out_dir):

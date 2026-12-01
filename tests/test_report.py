@@ -73,3 +73,15 @@ def test_report_page_has_tabs_overview_and_watch(tmp_path):
     assert p.endswith("daily/2026-12-02.html") and "id='p-Overview'" in page and "id='p-AAPL'" in page
     assert "Last full run 2026-12-01: NO-GO" in page and "Proven wrong if" in page and "PLAYBOOK B" in page
     assert "FADED" in page and "Not read today: MSFT" in page and "Pit-reversal forward test" in page
+
+
+def test_rebuild_from_logs_without_reading(tmp_path):
+    from gemini_tradingagents import maps
+    cur = setup(tmp_path)
+    (maps.map_dir(tmp_path, "AAPL") / "2026-12-02.json").write_text(json.dumps(cur))
+    bars = [list(b) for b in bars_seq([(99, 100)] * 220)]
+    msg = maps.rebuild("2026-12-02", tmp_path, bars_fn=lambda s: bars, watch_fn=lambda d: "WATCH")
+    assert "Report rebuilt from 1 logged map(s), no model calls" in msg
+    page = (tmp_path / "daily" / "2026-12-02.html").read_text()
+    assert "id='p-AAPL'" in page and "No new map today" not in page and "font-size:13px" in page
+    assert "no logged maps" in maps.rebuild("2026-01-01", tmp_path, bars_fn=lambda s: bars, watch_fn=lambda d: "").lower()

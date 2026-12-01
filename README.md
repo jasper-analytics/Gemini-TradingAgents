@@ -327,7 +327,7 @@ run), tickers sorted by what needs attention. Each tab: the path chart (levels l
 that expired by the session's close are left out), and **what to watch**: expiry-week notes, the GEX/VEX read, the
 latest full run's verdict, judge's reasons, the analyst's key risks and "proven wrong if", "revisit if" conditions
 (full runs up to `GD_REPORT_RUN_DAYS` (7) days old, with the agents' file name) and today's `watch` lines. Tickers
-mapped in the last 7 days but not today get a tab from their last map, marked as such. Open a tab directly with
+mapped in the last 7 days but not today get a tab from their last map, marked as such. Rebuild a past day's report from the logged maps, free and without reading screenshots: `report YYYY-MM-DD`. Open a tab directly with
 `#AAPL` at the end of the file's address.
 
 Maps are read `GD_DAILY_WORKERS` (4) at a time; reading stops when the day's reader spend reaches `GD_DAILY_BUDGET`

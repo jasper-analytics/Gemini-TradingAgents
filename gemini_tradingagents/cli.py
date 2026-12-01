@@ -79,7 +79,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(prog="gemini-tradingagents", description="Three proven trading repos, four Gemini 4 models, one verdict.")
     ap.add_argument("--dry-run", action="store_true", help="show every command, call nothing (no key needed)")
     ap.add_argument("--out", default="reports")
-    cmds = {"audit", "daily", "doctor", "map", "models", "score", "shadow-backfill", "template", "watch"}
+    cmds = {"audit", "daily", "doctor", "map", "models", "report", "score", "shadow-backfill", "template", "watch"}
     takes_value = {"--out", "--only", "--capital", "--report", "--gex", "--gex-note", "--gex-asof", "--earnings", "--years", "--time"}
     first = next((a for i, a in enumerate(argv) if not a.startswith("-") and (i == 0 or argv[i - 1] not in takes_value)), None)
     if first and first not in cmds:
@@ -175,7 +175,13 @@ def main(argv=None):
     dy.add_argument("session", help="the US session the screenshots are from, YYYY-MM-DD")
     dy.add_argument("--time", default="16:00", help="New York time the screenshots were taken (default 16:00)")
     dy.add_argument("--only", help="comma list of tickers")
+    rp = sub.add_parser("report", help="rebuild a day's HTML report from the logged maps (free, no screenshots read)")
+    rp.add_argument("session", help="YYYY-MM-DD")
     args = ap.parse_args(argv)
+    if args.cmd == "report":
+        from .maps import rebuild
+        print(rebuild(args.session, args.out))
+        return 0
     if args.cmd == "daily":
         from .maps import daily
         print(daily(Gemini(dry_run=args.dry_run), args.session, args.out, args.time,
