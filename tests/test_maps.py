@@ -121,3 +121,11 @@ def test_cut_off_answer_is_reread_in_strike_bands(tmp_path, monkeypatch):
                                         "GEX/VEX reader (strikes 611.40-634.20)"])
     assert len(r["cells"]) == 1                                   # duplicates across bands dropped
     assert any("read in 3 strike bands; NOT READ: strikes 588.60-611.40" in w for w in r["warnings"])
+
+
+def test_pin_zone_names_the_expiry_that_carries_it():
+    cs = [{"kind": "GEX", "strike": 101, "expiry": "2026-12-02", "value_k": 50},
+          {"kind": "GEX", "strike": 101, "expiry": "2026-12-18", "value_k": 5000},
+          {"kind": "VEX", "strike": 101, "expiry": "2026-12-18", "value_k": 9000}]
+    f = gexmap.features(cs, 100.0, "2026-12-01", 2.0, hold_days=10)
+    assert f["pin_zones"][0]["expiry"] == "2026-12-18"

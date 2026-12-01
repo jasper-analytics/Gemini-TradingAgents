@@ -131,8 +131,9 @@ def features(cells, spot, session, atr, hold_days=None):
     pins = []
     for k in sorted(g_near):
         if inzone(k) and g_near[k] >= sig and v_near.get(k, 0.0) > vtiny:
-            exps = sorted({c["expiry"] for c in cs if c["strike"] == k and c["layer"] in ("front", "middle") and c["value_k"] > 0})
-            pins.append({"strike": k, "expiry": exps[0] if exps else None, "distance_atr": round((k - spot) / atr, 2)})
+            pos = [c for c in cs if c["kind"] == "GEX" and c["strike"] == k and c["layer"] in ("front", "middle") and c["value_k"] > 0]
+            big = max(pos, key=lambda c: c["value_k"])["expiry"] if pos else None     # the expiry that carries the pin
+            pins.append({"strike": k, "expiry": big, "distance_atr": round((k - spot) / atr, 2)})
     f["pin_zones"] = pins
     pts = [(k, _sgn(g_near.get(k, 0.0), pocket)) for k in ladder if inzone(k)]
     pts = [(k, s) for k, s in pts if s != 0]

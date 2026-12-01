@@ -138,7 +138,7 @@ def run_map(llm, sym, paths, as_of=None, out_dir="reports", bars=None, vix_close
            "use": gmap.get("use"), "warnings": gmap.get("warnings"), "cells": gmap.get("cells"), "features": f,
            "vol_state": playbook.vol_of(vol)}
     prev = previous(out_dir, sym, session)
-    lines = [f"# {sym} map · session {session} · as of {gmap.get('as_of')} · spot {m.get('last_close')} · ATR {m.get('atr14'):.2f}",
+    lines = [f"# {sym} map · session {session} · as of {gmap.get('as_of')} · spot {m.get('last_close'):.2f} · ATR {m.get('atr14'):.2f}",
              "", "Status: " + ("used" if gmap.get("use") else "NOT USED") + ("" if not gmap.get("warnings") else
                                                                           " · " + " · ".join(gmap["warnings"])), "",
              "```", options_map.as_text({**gmap, "use": True}), "```", "",
