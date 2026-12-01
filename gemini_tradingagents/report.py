@@ -86,10 +86,10 @@ RUN_RE = re.compile(r"^([A-Z0-9.^-]+)-(\d{8})-(\d{4})\.md$")
 def last_full_run(out_dir, sym, session):
     """The newest full-run report for sym, if not older than GD_REPORT_RUN_DAYS (7) before session."""
     best = None
-    for p in Path(out_dir).glob(f"{sym}-*.md"):
+    for p in list(Path(out_dir).glob(f"{sym}-*.md")) + list((Path(out_dir) / "archive").glob(f"{sym}-*.md")):
         m = RUN_RE.match(p.name)
         if m and m.group(1) == sym:
-            if best is None or p.name > best.name:
+            if best is None or p.name > best.name or (p.name == best.name and p.parent == Path(out_dir)):
                 best = p
     if not best:
         return None
@@ -97,7 +97,7 @@ def last_full_run(out_dir, sym, session):
     if (date.fromisoformat(session) - d).days > float(os.environ.get("GD_REPORT_RUN_DAYS") or 7):
         return None
     t = best.read_text(encoding="utf-8", errors="replace").splitlines()
-    out = {"file": best.name, "date": d.isoformat(), "verdict": "", "reasons": [], "risks": "", "wrong_if": "",
+    out = {"file": str(best.relative_to(out_dir)) if str(best).startswith(str(out_dir)) else best.name, "date": d.isoformat(), "verdict": "", "reasons": [], "risks": "", "wrong_if": "",
            "revisit": [], "agents": None}
     for i, line in enumerate(t):
         if line.startswith("## Final verdict:"):
@@ -118,7 +118,7 @@ def last_full_run(out_dir, sym, session):
                 if x.startswith("- "):
                     out["revisit"].append(x[2:])
     ag = best.with_name(best.stem + "-agents.md")
-    agents = sorted(Path(out_dir).glob(f"{sym}-{RUN_RE.match(best.name).group(2)}-*-agents.md"))
+    agents = sorted(best.parent.glob(f"{sym}-{RUN_RE.match(best.name).group(2)}-*-agents.md"))
     out["agents"] = (ag if ag.exists() else agents[-1] if agents else None)
     out["agents"] = out["agents"].name if out["agents"] else None
     return out
@@ -143,7 +143,7 @@ def watch_blocks(text):
 
 def _alerts(lines):
     keys = ("PLAYBOOK", "WARNING", "MET", " met", "reached", "-> full run: suggested", "signal turned")
-    return [x.strip() for x in lines if any(k in x for k in keys) and "not yet" not in x]
+    return [x.strip() for x in lines if any(k in x for k in keys) and "not yet" not in x and "none reached" not in x]
 
 
 def _num(v, nd=1):
@@ -188,7 +188,8 @@ def tab_html(sym, info, prev, week, run, wlines):
     for x in info.get("expiry_week") or []:
         out.append(f"<li>Expiry week: {esc(x)}</li>")
     st = playbook.structure(f, {"vix": {"state": cur.get("vol_state")}} if cur.get("vol_state") else None)
-    out.append(f"<li>Read: phase {esc(str(st.get('phase')))} · {esc(str(st.get('configuration')))} · alignment "
+    out.append(f"<li>Read: phase {esc(str(st.get('phase')))} · nearest significant levels (expiries up to 30 days): "
+               f"{esc(str(st.get('configuration')))} · alignment "
                f"{esc(str(st.get('alignment_near')))} · VEX (8-30d) {esc(str(st.get('vex_middle')))}</li>")
     if run:
         out.append(f"<li><b>Last full run {esc(run['date'])}: {esc(run['verdict'])}</b> ({esc(run['file'])})</li>")
@@ -222,7 +223,8 @@ def overview_row(sym, info, rows, run, wlines):
     bigtxt = f"{big['strike']:g} {big['tag_prev']}" if big else ""
     return score, (f"<tr><td><a href='#' onclick=\"show('{esc(sym)}');return false\"><b>{esc(sym)}</b></a>"
                    f"{' (old map)' if info.get('stale') else ''}</td><td>{f['spot']:g}</td><td>{esc(x.get('regime', ''))}</td>"
-                   f"<td>{_atr(f, f['king']['strike'])} {esc(f['king']['sign'])}</td><td>{esc(fl)}</td><td>{esc(_atr(f, f.get('ceiling')))}</td>"
+                   f"<td>{f['king']['strike']:g} ({esc(f['king']['sign'])}GEX, {(f['king']['strike'] - f['spot']) / f['atr']:+.1f} ATR)</td>"
+                   f"<td>{esc(fl)}</td><td>{esc(_atr(f, f.get('ceiling')))}</td>"
                    f"<td>{esc(bigtxt)}</td>"
                    f"<td>{esc('; '.join(alerts)[:160]) or '–'}</td>"
                    f"<td>{esc(run['date'] + ' ' + run['verdict']) if run else '–'}</td></tr>")

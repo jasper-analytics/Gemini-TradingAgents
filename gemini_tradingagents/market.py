@@ -38,9 +38,9 @@ def summarize(log):
     if not f:
         return None
     spot, atr = f["spot"], f["atr"] or 1
+    from .gexmap import regime as _regime
     g = (f.get("alignment") or {}).get("near", {}).get("gex_k") or 0.0
-    pocket = (f.get("thresholds_k") or {}).get("pocket") or 0.0
-    regime = "flat" if abs(g) < pocket else ("long gamma" if g > 0 else "short gamma")
+    regime = _regime(f)
     dist = lambda k: None if k is None else round((k - spot) / atr, 1)
     fl_life = ((f.get("shelf_life") or {}).get("floor") or {})
     return {"symbol": log["symbol"], "session": log["session"], "spot": spot, "regime": regime, "gex_near_k": round(g, 1),

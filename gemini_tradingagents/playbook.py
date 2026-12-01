@@ -80,7 +80,7 @@ def expiry_week(f):
         return []
     n_max = int(float(os.environ.get("GD_EXPIRY_WEEK_SESSIONS") or 5))
     s = date.fromisoformat(f["session"])
-    out, seen = [], set()
+    groups, seen = {}, set()
     items = [(f["king"]["strike"], f["king"].get("expiry"), "King")] + [(p["strike"], p.get("expiry"), "pin") for p in f.get("pin_zones") or []]
     for k, e, what in items:
         if not e or (k, e) in seen:
@@ -91,8 +91,9 @@ def expiry_week(f):
         except ValueError:
             continue
         if 0 < n <= n_max:
-            out.append(f"into {str(e)[:10]} ({n} session{'s' if n > 1 else ''}): drift toward the {what} {k:g}; the pull ends after that expiry")
-    return out
+            groups.setdefault((str(e)[:10], n), []).append(f"{what} {k:g}")
+    return [f"into {e} ({n} session{'s' if n > 1 else ''}): drift toward the {' and '.join(ws)}; the pull ends after that expiry"
+            for (e, n), ws in sorted(groups.items())]
 
 
 def structure(f, vol):

@@ -402,7 +402,8 @@ def window_pct(last_close, atr):
         return 10.0
     import math
     hold = float(os.environ.get("GD_HOLD_DAYS") or 10)
-    return round(max(5.0, min(10.0, 120 * atr * math.sqrt(hold) / last_close)), 1)
+    cap = float(os.environ.get("GD_GEX_WINDOW_MAX") or 10)
+    return round(max(5.0, min(cap, 120 * atr * math.sqrt(hold) / last_close)), 1)
 
 
 def read(llm, sym, last_close, paths=(), notes=(), as_of=None, dry_run=False, last_bar_date=None, atr=None):
@@ -485,7 +486,8 @@ def read(llm, sym, last_close, paths=(), notes=(), as_of=None, dry_run=False, la
     if r.get("cells") and last_close and atr:
         from . import gexmap
         try:
-            r["features"] = gexmap.features(r["cells"], last_close, r.get("session") or date.today().isoformat(), atr)
+            r["features"] = gexmap.features(r["cells"], last_close, r.get("session") or date.today().isoformat(), atr,
+                                            window_pct=r.get("window_pct"))
             z = (r["features"] or {}).get("zone")
             if z:   # a star outside the zone the desk reads cannot move any level it uses: not worth a warning
                 drop = {msg for msg, sk in r.get("star_outside") or [] if not (z[0] <= sk <= z[1])}

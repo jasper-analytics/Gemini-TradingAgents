@@ -330,6 +330,14 @@ latest full run's verdict, judge's reasons, the analyst's key risks and "proven 
 mapped in the last 7 days but not today get a tab from their last map, marked as such. Rebuild a past day's report from the logged maps, free and without reading screenshots: `report YYYY-MM-DD`. Open a tab directly with
 `#AAPL` at the end of the file's address.
 
+**Rules from the first real report (2026-11-30):** the analysis zone never reaches past the strikes the reader copied
+(volatile tickers: MU's ATR is about 10% of its price), and paths that run out of mapped levels say "toward the edge
+of the mapped range (positioning beyond it unknown)" instead of calling it an air pocket; Up/Down targets are the next
+positive-gamma level at least 0.5 ATR beyond the trigger (negative levels speed price up, they are not targets); Base
+drifts to the King only when it lies between the floor and the ceiling; one regime definition everywhere; the chart's
+price axis always covers the 60 sessions shown; overlapping level labels are dropped (the table lists every level);
+`GD_GEX_WINDOW_MAX` (10) raises the reader's strike window for volatile tickers (more cost).
+
 Maps are read `GD_DAILY_WORKERS` (4) at a time; reading stops when the day's reader spend reaches `GD_DAILY_BUDGET`
 (10 USD, list price) and the report names the tickers skipped. Suggested cadence: screenshots at the close of Monday
 and Wednesday; `watch` every morning.

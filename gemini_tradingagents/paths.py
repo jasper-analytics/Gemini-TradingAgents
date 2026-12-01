@@ -87,14 +87,17 @@ def _days(dist, atr, cap):
 
 
 def scenarios(f, cells, vol_state=None):
+    from .gexmap import regime as _regime
     spot, atr, hold = f["spot"], f["atr"], int(f.get("hold_days") or 10)
     lv, _ = levels(f, cells)
     king, kv = f["king"]["strike"], f["king"]["value_k"]
-    g_near = (f.get("alignment") or {}).get("near", {}).get("gex_k") or 0.0
-    regime = "long gamma" if g_near > 0 else "short gamma" if g_near < 0 else "flat"
+    regime = _regime(f)
     pockets = f.get("air_pockets") or []
     session = date.fromisoformat(f["session"]) if f.get("session") else None
     calm = vol_state in ("falling", "curl down", "mixed", None)
+    lo_z, hi_z = f["zone"]
+    edge = "edge of the mapped range" if f.get("zone_clipped") else "edge of the active zone"
+    fl_, ce_ = f.get("floor"), f.get("ceiling")
 
     def crosses(a, b):
         lo_, hi_ = sorted((a, b))
@@ -108,9 +111,22 @@ def scenarios(f, cells, vol_state=None):
             ["across an air pocket"] if air else [])
         return ("fast: " + " and ".join(bits)) if bits else "through positive gamma: expect a slower, stair-step move"
 
+    def target(trig, up):
+        """The next positive-gamma level (a brake) at least 0.5 ATR beyond the trigger; else any level that far;
+        else the edge of what was mapped. Negative levels speed price up: they are paths, not targets."""
+        far = [k for k in lv if (k >= trig + 0.5 * atr if up else k <= trig - 0.5 * atr)]
+        far.sort(reverse=not up)
+        pos = [k for k in far if lv[k] > 0]
+        if pos:
+            return pos[0], ""
+        if far:
+            return far[0], ""
+        return (hi_z if up else lo_z), None
+
     out = []
-    # base
-    if regime == "long gamma" and kv > 0 and abs(king - spot) <= 2 * atr:
+    # base: in long gamma, drift toward the King, but only when the King lies between the floor and the ceiling
+    inside = (fl_ is None or king >= fl_) and (ce_ is None or king <= ce_)
+    if regime == "long gamma" and kv > 0 and abs(king - spot) <= 2 * atr and inside:
         n = hold
         if session and f["king"].get("expiry"):
             try:
@@ -126,37 +142,37 @@ def scenarios(f, cells, vol_state=None):
         out.append({"name": "Base", "trigger": "nothing breaks", "target": spot, "days": hold,
                     "why": "short gamma near spot: dealers amplify moves, expect two-way swings and no pin"})
     else:
-        pins = [p for p in f.get("pin_zones") or [] if abs(p["strike"] - spot) <= atr]
+        pins = [p for p in f.get("pin_zones") or [] if abs(p["strike"] - spot) <= atr
+                and (fl_ is None or p["strike"] >= fl_) and (ce_ is None or p["strike"] <= ce_)]
         tgt = pins[0]["strike"] if pins else spot
-        out.append({"name": "Base", "trigger": "nothing breaks", "target": tgt, "days": hold,
-                    "why": (f"pin zone {tgt:g} into {pins[0]['expiry']}" if pins else "no clear magnet near spot: range")})
+        why = (f"pin zone {tgt:g} into {pins[0]['expiry']}" if pins else
+               f"{regime} near spot; the King {king:g} lies outside the floor-ceiling band" if regime == "long gamma"
+               else "no clear magnet near spot: range")
+        out.append({"name": "Base", "trigger": "nothing breaks", "target": tgt, "days": hold, "why": why})
     above = [k for k in lv if k > spot + 0.1 * atr]
     below = [k for k in lv if k < spot - 0.1 * atr]
-    lo_z, hi_z = f["zone"]
-    # up
+    # up: trigger = the first level overhead (the ceiling when it is the first)
     if above:
-        trig = f.get("ceiling") if f.get("ceiling") in above and f["ceiling"] == above[0] else above[0]
-        nxt = [k for k in above if k > trig]
-        tgt = nxt[0] if nxt else hi_z
+        trig = above[0]
+        tgt, tail = target(trig, True)
         out.append({"name": "Up", "trigger": f"daily close above {trig:g}", "target": tgt,
-                    "days": _days(tgt - spot, atr, hold), "why": note(trig, tgt) + (
+                    "days": _days(tgt - spot, atr, hold), "why": (note(trig, tgt) + (
                         "; +VEX above melts in calm vol" if ((f.get("vex") or {}).get("middle") or {}).get("above") == "+" and calm else "")
-                    + ("" if nxt else " (no mapped level beyond: edge of the active zone)")})
+                    ) if tail is not None else f"no mapped level beyond {trig:g}: toward the {edge} (positioning beyond it unknown)"})
     else:
         out.append({"name": "Up", "trigger": "no significant level overhead", "target": hi_z, "days": hold,
-                    "why": "open air to the edge of the active zone"})
-    # down
-    fl = f.get("floor") if f.get("floor") in below else (below[-1] if below else None)
-    if fl is not None:
-        nxt = [k for k in below if k < fl]
-        tgt = nxt[-1] if nxt else lo_z
-        fades = ((f.get("shelf_life") or {}).get("floor") or {}).get("expiring") and fl == f.get("floor")
-        out.append({"name": "Down", "trigger": f"daily close below {fl:g}" + (" (this floor fades after this week)" if fades else ""),
+                    "why": f"open air to the {edge}"})
+    # down: trigger = the floor (or the first level below)
+    trig = fl_ if fl_ in below else (below[-1] if below else None)
+    if trig is not None:
+        tgt, tail = target(trig, False)
+        fades = ((f.get("shelf_life") or {}).get("floor") or {}).get("expiring") and trig == fl_
+        out.append({"name": "Down", "trigger": f"daily close below {trig:g}" + (" (this floor fades after this week)" if fades else ""),
                     "target": tgt, "days": _days(tgt - spot, atr, hold),
-                    "why": note(tgt, fl) + ("" if nxt else " (no mapped level beyond: edge of the active zone)")})
+                    "why": note(tgt, trig) if tail is not None else f"no mapped level below {trig:g}: toward the {edge} (positioning beyond it unknown)"})
     else:
         out.append({"name": "Down", "trigger": "no significant level below", "target": lo_z, "days": hold,
-                    "why": "no floor in the active zone"})
+                    "why": f"no floor in the {'mapped range' if f.get('zone_clipped') else 'active zone'}"})
     return regime, out
 
 
@@ -168,9 +184,10 @@ def confluence(f, cells, emas):
             keys.setdefault(f[name], 0)
     out = []
     for n, e in emas.items():
-        for k in keys:
-            if abs(e - k) <= 0.3 * f["atr"]:
-                out.append(f"EMA{n} {e:.2f} sits on {k:g}" + (" (King)" if k == f["king"]["strike"] else ""))
+        near = [k for k in keys if abs(e - k) <= 0.3 * f["atr"]]
+        if near:
+            k = min(near, key=lambda k: abs(e - k))
+            out.append(f"EMA{n} {e:.2f} sits on {k:g}" + (" (King)" if k == f["king"]["strike"] else ""))
     return out
 
 
@@ -203,10 +220,8 @@ def svg(sym, bars, f, cells, sc, regime):
     closes_all = [b[4] for b in bars]
     atr, spot = f["atr"], f["spot"]
     lv, g = levels(f, cells)
-    ys_vals = [b[2] for b in bars] + [b[3] for b in bars] + [s["target"] for s in sc] + list(lv) + [
-        spot + atr * math.sqrt(proj), spot - atr * math.sqrt(proj)]
-    lo_z, hi_z = f["zone"]
-    ymin, ymax = max(min(ys_vals), lo_z), min(max(ys_vals), hi_z)
+    ys_vals = [b[2] for b in bars] + [b[3] for b in bars] + [s["target"] for s in sc] + list(lv) + [spot + atr, spot - atr]
+    ymin, ymax = min(ys_vals), max(ys_vals)
     pad = (ymax - ymin) * 0.05 or 1
     ymin, ymax = ymin - pad, ymax + pad
     y = lambda p: T + (ymax - p) / (ymax - ymin) * (H - T - B)
@@ -236,13 +251,19 @@ def svg(sym, bars, f, cells, sc, regime):
     # levels
     king = f["king"]["strike"]
     mexp = main_expiry(cells)
-    for k, v in lv.items():
+    rank = lambda k: (0 if k == king else 1 if k in (f.get("floor"), f.get("ceiling")) else 2, -abs(lv[k]))
+    placed = []
+    for k in sorted(lv, key=rank):
+        v = lv[k]
         if not (ymin <= k <= ymax):
             continue
         col = "#c99700" if k == king else ("#159a7a" if v > 0 else "#c2185b")
         wdt = 2.2 if k == king else 1.1
         tag = ("King " if k == king else "") + ("floor " if k == f.get("floor") else "") + ("ceiling " if k == f.get("ceiling") else "")
         a(f'<line x1="{L}" y1="{y(k):.1f}" x2="{L + pw}" y2="{y(k):.1f}" stroke="{col}" stroke-width="{wdt}" opacity="0.8"/>')
+        if any(abs(y(k) - p) < 12 for p in placed):
+            continue            # too close to a label already drawn: the line stays, the table below lists it
+        placed.append(y(k))
         a(f'<text x="{L + 3}" y="{y(k) - 3:.1f}" fill="{col}">{html.escape(tag)}{k:g} ({"+" if v > 0 else "-"}GEX {abs(v) / 1000:,.1f}M'
           f'{" · " + _md(mexp.get(k)) if mexp.get(k) else ""})</text>')
     # candles
@@ -300,11 +321,16 @@ def body(sym, all_bars, f, cells, vol_state=None, levels_table=True):
     # paths
     pcol = {"Base": "#555555", "Up": "#1e8449", "Down": "#c0392b"}
     spot = f["spot"]
+    used = []
     for s in sc:
         tx, ty = xs(n_show - 1 + s["days"]), y(min(max(s["target"], ymin), ymax))
         a(f'<line x1="{x0:.1f}" y1="{y(spot):.1f}" x2="{tx:.1f}" y2="{ty:.1f}" stroke="{pcol[s["name"]]}" stroke-width="2" '
           f'stroke-dasharray="6,4" marker-end="url(#arr{s["name"]})"/>')
-        a(f'<text x="{tx + 4:.1f}" y="{ty + 4:.1f}" fill="{pcol[s["name"]]}" font-weight="bold">{s["name"]} {s["target"]:g}</text>')
+        ly = ty - 6
+        while any(abs(ly - p) < 12 for p in used):
+            ly += 12
+        used.append(ly)
+        a(f'<text x="{tx - 4:.1f}" y="{ly:.1f}" text-anchor="end" fill="{pcol[s["name"]]}" font-weight="bold">{s["name"]} {s["target"]:g}</text>')
     a("<defs>" + "".join(
         f'<marker id="arr{k}" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6 z" fill="{v}"/></marker>'
         for k, v in pcol.items()) + "</defs>")
@@ -317,7 +343,7 @@ def body(sym, all_bars, f, cells, vol_state=None, levels_table=True):
     mx = max([abs(v) for v in inview.values()] or [1])
     a(f'<line x1="{px0 + 70}" y1="{T}" x2="{px0 + 70}" y2="{H - B}" stroke="#999"/>')
     a(f'<text x="{px0}" y="{T - 10}" fill="#333">GEX by strike (all expiries)</text>')
-    bh = max(1.0, (H - T - B) / max(1, len(inview)) * 0.7)
+    bh = max(1.0, min(8.0, (H - T - B) / max(1, len(inview)) * 0.7))
     for k, v in inview.items():
         wv = abs(v) / mx * 68
         xx = px0 + 70 if v > 0 else px0 + 70 - wv
@@ -339,6 +365,7 @@ def body(sym, all_bars, f, cells, vol_state=None, levels_table=True):
                    for s in sc)
     ema_line = " · ".join(f"EMA{n} {s[-1]:.2f}" for n, s in emas_full.items())
     sub = (f"session {esc(str(f.get('session')))} · spot {spot:g} · ATR {f['atr']:.2f} · <b>{regime}</b> near spot · "
+           + (f"strikes read: +/-{f.get('window_pct'):g}% of spot · " if f.get("zone_clipped") else "") +
            f"vol {esc(str(vol_state))} · {ema_line}")
     mexp = main_expiry(cells)
     lv_rows = "".join(f"<tr><td>{k:g}</td><td>{'+' if v > 0 else '-'}GEX</td><td>{v / 1000:,.2f}M</td>"

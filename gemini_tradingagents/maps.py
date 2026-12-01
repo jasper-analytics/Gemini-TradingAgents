@@ -144,6 +144,7 @@ def run_map_info(llm, sym, paths, as_of=None, out_dir="reports", bars=None, vix_
     session = gmap.get("session") or m.get("date") or date.today().isoformat()
     cur = {"symbol": sym, "session": session, "as_of": gmap.get("as_of"), "spot": m.get("last_close"), "atr": m.get("atr14"),
            "use": gmap.get("use"), "warnings": gmap.get("warnings"), "cells": gmap.get("cells"), "features": f,
+           "window_pct": gmap.get("window_pct"),
            "vol_state": playbook.vol_of(vol)}
     prev = previous(out_dir, sym, session)
     ch = changes(prev, cur)
@@ -243,7 +244,8 @@ def daily(llm, session, out_dir="reports", time_et="16:00", symbols=None, now=No
     for sym in report.order(list(infos)):
         info = infos[sym]
         x = info.get("summary") or {}
-        head = f"## {sym}" + (f": {x.get('regime')} · King {x.get('king'):g} · floor {x.get('floor')} · ceiling {x.get('ceiling')}" if x else "")
+        g_ = lambda v: "none" if v is None else format(v, "g")
+        head = f"## {sym}" + (f": {x.get('regime')} · King {g_(x.get('king'))} · floor {g_(x.get('floor'))} · ceiling {g_(x.get('ceiling'))}" if x else "")
         out.append(head + ("" if info.get("use") else " · NOT USED"))
         out += [f"  ! {w}" for w in info.get("warnings") or []]
         out += [f"  expiry week: {w}" for w in info.get("expiry_week") or []]
@@ -278,6 +280,12 @@ def infos_from_logs(out_dir, session, exclude=(), bars_fn=None):
         log = market.latest(out_dir, sym, session)
         if not log or not log.get("features"):
             continue
+        from . import gexmap, options_map
+        try:            # recompute with today's rules (free): features depend only on the logged cells
+            w = log.get("window_pct") or options_map.window_pct(log["spot"], log["atr"])
+            log["features"] = gexmap.features(log["cells"], log["spot"], log["session"], log["atr"], window_pct=w) or log["features"]
+        except Exception:
+            pass
         try:
             bars = bars_fn(sym)
         except Exception:

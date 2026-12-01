@@ -51,7 +51,7 @@ def _s(v):
     return {1: "+", -1: "-", 0: "flat"}[v]
 
 
-def features(cells, spot, session, atr, hold_days=None):
+def features(cells, spot, session, atr, hold_days=None, window_pct=None):
     """All map features as one dict, or None if there is nothing to compute from."""
     if not cells or not spot or not atr or atr != atr:
         return None
@@ -60,6 +60,11 @@ def features(cells, spot, session, atr, hold_days=None):
     hold = hold_days or _env("GD_HOLD_DAYS", "10")
     half = atr * math.sqrt(hold)
     zone = (spot - half, spot + half)
+    clipped = False
+    if window_pct:          # never analyse strikes the reader did not copy: absence there is not an air pocket
+        w = float(window_pct) / 100
+        if zone[0] < spot * (1 - w) or zone[1] > spot * (1 + w):
+            zone, clipped = (max(zone[0], spot * (1 - w)), min(zone[1], spot * (1 + w))), True
     cs = []
     for c in cells:
         try:
@@ -84,7 +89,8 @@ def features(cells, spot, session, atr, hold_days=None):
     vtiny = _env("GD_POCKET", "0.10") * vmax
     king_cells = [c for c in cs if c["kind"] == "GEX" and c["strike"] == king_k]
     king_exp = max(king_cells, key=lambda c: abs(c["value_k"]))["expiry"] if king_cells else None
-    f = {"spot": spot, "atr": atr, "hold_days": hold, "session": session.isoformat(), "zone": [round(zone[0], 2), round(zone[1], 2)],
+    f = {"spot": spot, "atr": atr, "hold_days": hold, "session": session.isoformat(), "zone_clipped": clipped,
+         "window_pct": window_pct, "zone": [round(zone[0], 2), round(zone[1], 2)],
          "thresholds_k": {"significant": round(sig, 1), "pocket": round(pocket, 1)},
          "layers": {name: sorted({c["expiry"] for c in cs if c["layer"] == name}) for name, _, _ in LAYERS},
          "king": {"strike": king_k, "value_k": round(king_v, 1), "sign": _s(_sgn(king_v)), "expiry": king_exp,
@@ -180,13 +186,23 @@ def features(cells, spot, session, atr, hold_days=None):
     return f
 
 
+def regime(f):
+    """long gamma / short gamma / flat near spot (+/-1 ATR, front+middle expiries), flat under the air-pocket size."""
+    if not f:
+        return "n/a"
+    g = ((f.get("alignment") or {}).get("near") or {}).get("gex_k") or 0.0
+    pocket = (f.get("thresholds_k") or {}).get("pocket") or 0.0
+    return "flat" if abs(g) < pocket else ("long gamma" if g > 0 else "short gamma")
+
+
 def text(f):
     """The block that goes into the prompts and the report."""
     if not f:
         return ""
     k = f["king"]
     ne = lambda xs: ", ".join(str(x) for x in xs) or "none"
-    lines = [f"MAP FEATURES (Python, from the copied cells; active zone {f['zone'][0]:g}-{f['zone'][1]:g} = spot +/- ATR x "
+    clip = f" (clipped to the strikes read, +/-{f.get('window_pct'):g}% of spot)" if f.get("zone_clipped") else ""
+    lines = [f"MAP FEATURES (Python, from the copied cells; active zone {f['zone'][0]:g}-{f['zone'][1]:g}{clip} = spot +/- ATR x "
              f"sqrt({f['hold_days']:g} days); significant = 33%+ of the King, air pocket = under 10%)",
              f"Expiry layers: front (<=7d) {ne(f['layers']['front'])}; middle (8-30d) {ne(f['layers']['middle'])}; "
              f"back (31-90d) {ne(f['layers']['back'])}",
