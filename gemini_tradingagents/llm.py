@@ -61,6 +61,7 @@ class Gemini:
             raise SystemExit("No GEMINI_API_KEY found. Put it in .env (see .env.example) or run with --dry-run.")
 
     def ask(self, role, model, system, prompt, json_mode=False, schema=None, images=None, max_output_tokens=None):
+        self.last_finish = None
         """images: optional list of (mime_type, bytes), sent before the text as inline data (e.g. a GEX heatmap)."""
         json_mode = json_mode or schema is not None
         img_ids = [hashlib.sha256(b).hexdigest() for _, b in (images or [])]
@@ -106,9 +107,10 @@ class Gemini:
                 raise GeminiError(billing_hint(model, msg) or f"Gemini API error {e.code} for {model} ({role}): {msg[:200]}")
         cand = (data.get("candidates") or [{}])[0]
         text = "".join(p.get("text", "") for p in cand.get("content", {}).get("parts", []))
+        self.last_finish = cand.get("finishReason")
         um = data.get("usageMetadata", {})
         self.usage.add(role, model, um.get("promptTokenCount", 0), um.get("candidatesTokenCount", 0) + um.get("thoughtsTokenCount", 0), time.time() - t0)
-        if self.use_cache:
+        if self.use_cache and self.last_finish != "MAX_TOKENS":   # never cache an answer cut off at the limit
             CACHE_DIR.mkdir(exist_ok=True)
             cpath.write_text(json.dumps({"model": model, "text": text}), encoding="utf-8")
         return text

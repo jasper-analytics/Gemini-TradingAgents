@@ -93,3 +93,24 @@ def test_failed_read_shows_the_error(tmp_path, monkeypatch):
     monkeypatch.setattr(options_map, "read", lambda *a, **k: (None, {"status": "failed on image 1: not used", "stderr": "timed out"}))
     out = maps.run_map(None, "QQQ", ["a.webp"], out_dir=tmp_path, bars=bars_seq([(99, 100)] * 40), vix_closes=[])
     assert "map not read (failed on image 1" in out and "error: timed out" in out and "GD_GEX_WINDOW_PCT=5" in out
+
+
+def test_cut_off_answer_is_reread_on_a_narrower_band(tmp_path, monkeypatch):
+    import json as _j
+    monkeypatch.delenv("GD_GEX_WINDOW_PCT", raising=False)
+    img = tmp_path / "qqq-gex.png"
+    img.write_bytes(b"\x89PNG fake")
+    asked = []
+
+    class L:
+        def ask(self, role, model, system, prompt, json_mode=False, schema=None, images=None, max_output_tokens=None):
+            asked.append((role, prompt, max_output_tokens))
+            if role == "GEX/VEX reader":
+                return '{"map": {"kind": "GEX"}, "cells": [{"strike": 600, "expiry": "2026-12-18", "val'   # cut off
+            return _j.dumps({"maps": [{"kind": "GEX", "ticker": "QQQ", "as_of": None}], "cells": [
+                {"kind": "GEX", "strike": 600, "expiry": "2026-12-18", "value_k": 500}], "gamma_regime": "positive",
+                "read_confidence": "high"})
+    r, stage = options_map.read(L(), "QQQ", 600.0, [str(img)], as_of="2026-11-30 16:00 ET", last_bar_date="2026-11-30", atr=9.0)
+    assert [a[0] for a in asked] == ["GEX/VEX reader", "GEX/VEX reader (narrower)"] and asked[0][2] == 65536
+    assert "565.80" in asked[0][1] and "579.60" in asked[1][1]            # 5.7% band, then 3.4%
+    assert r["cells"] and any("first answer was cut off" in w for w in r["warnings"])

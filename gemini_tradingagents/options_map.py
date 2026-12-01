@@ -212,7 +212,7 @@ def check(read, sym, last_close, as_of_flag=None, mtimes=(), now=None, last_bar_
     """Python checks on the model's read. Returns the cleaned read with `use`, `as_of`, `computed`, `warnings`."""
     now = now or datetime.now(timezone.utc)
     r = dict(read)
-    warn = []
+    warn = list(read.get("warnings_pre") or [])
     maps = [m for m in (r.get("maps") or []) if isinstance(m, dict)]
     # 1. As-of time: your --gex-asof, else the oldest time printed on the maps, else the files' modification time
     printed = [t for t in (_parse_time(m.get("as_of"), now) for m in maps) if t]
@@ -413,14 +413,26 @@ def read(llm, sym, last_close, paths=(), notes=(), as_of=None, dry_run=False, la
     stage = {"stage": "GEX/VEX heatmap (your input)", "model": model, "command": "files: " + (", ".join(files) or "notes only"),
              "output": "", "stderr": "", "raw": []}
     w = window_pct(last_close, atr) / 100
-    lo, hi = (f"{last_close * (1 - w):.2f}", f"{last_close * (1 + w):.2f}") if last_close else ("any", "any")
-    prompt = READ.format(sym=sym.upper(), last=f"{last_close:g}" if last_close else "n/a", today=date.today().isoformat(), lo=lo, hi=hi)
-    parts = []
+    mx = int(os.environ.get("GD_READER_MAX_TOKENS", "65536"))
+
+    def prompt_for(w_):
+        lo, hi = (f"{last_close * (1 - w_):.2f}", f"{last_close * (1 + w_):.2f}") if last_close else ("any", "any")
+        return READ.format(sym=sym.upper(), last=f"{last_close:g}" if last_close else "n/a", today=date.today().isoformat(), lo=lo, hi=hi)
+    prompt = prompt_for(w)
+    parts, narrowed = [], []
     for n, img in enumerate(images, 1):
         try:
             raw = parse_json(llm.ask("GEX/VEX reader", model, "You copy numbers from options-positioning charts exactly.", prompt,
-                                     schema=SCHEMA, images=[img],
-                                     max_output_tokens=int(os.environ.get("GD_READER_MAX_TOKENS", "32768"))))
+                                     schema=SCHEMA, images=[img], max_output_tokens=mx))
+            if "map" not in raw and "cells" not in raw and not raw.get("dry_run") and last_close and w > 0.031:
+                # a cut-off answer (too many cells for the output limit): read a narrower band of strikes once
+                stage["raw"].append(raw)
+                w2 = max(0.03, round(w * 0.6, 3))
+                raw = parse_json(llm.ask("GEX/VEX reader (narrower)", model, "You copy numbers from options-positioning charts exactly.",
+                                         prompt_for(w2), schema=SCHEMA, images=[img], max_output_tokens=mx))
+                if "map" in raw or "cells" in raw:
+                    narrowed.append(n)
+                    w, prompt = w2, prompt_for(w2)
         except Exception as e:
             return None, {**stage, "status": f"failed on image {n}: not used", "stderr": str(e)[:600]}
         if not raw.get("dry_run") and not raw.get("cells") and not any(
@@ -444,6 +456,9 @@ def read(llm, sym, last_close, paths=(), notes=(), as_of=None, dry_run=False, la
     merged = _merge(parts) if parts else {"maps": [], "cells": [], "gamma_regime": "unclear", "read_confidence": "high"}
     merged["user_notes"] = ntext or None
     merged["window_pct"] = w * 100
+    if narrowed:
+        merged.setdefault("warnings_pre", []).append(
+            f"image(s) {', '.join(map(str, narrowed))}: the first answer was cut off, so strikes within ±{w * 100:g}% of spot were read")
     merged["images"] = len(images)
     r = check(merged, sym, last_close, as_of, mtimes, last_bar_date=last_bar_date)
     r["model"], r["files"], r["last_close"] = model, files, last_close
