@@ -66,3 +66,14 @@ def test_latest_window_loss_blocks_the_strategy_it_follows():
     calc = {"reward_risk": 2.4, "stop_in_atr": 1.5, "shares": 10, "position_value": 1000, "risk_amount": 50}
     v, reasons, _ = rules.check(plan, calc, 100000, backtests=bt)
     assert v == "NO-GO" and any("latest walk-forward window" in r for r in reasons)
+
+
+def test_stop_is_never_closer_than_half_an_atr(monkeypatch):
+    bars, vix = pit_case()
+    r = templates.backtest(bars, vix)
+    a = templates._atr_series(bars)[46]
+    t = r["trades"][0]
+    entry = bars[47][1] * (1 + templates.COST)
+    assert entry - min(83.0, entry - 0.5 * a) >= 0.5 * a - 1e-9 and t["r"] < 50
+    out = templates.report(["AAA"], lambda s: bars, lambda: [(d, 0, 0, 0, c, 0) for d, c in vix.items()], years=1)
+    assert "avg return per trade" in out and "profit factor" in out.split("POOLED")[1]

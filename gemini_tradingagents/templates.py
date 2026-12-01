@@ -12,7 +12,7 @@ now. Rules (all computed on closed bars; orders fill at the next open):
   4. VIX: the desk's own volatility state is "curl down" (a spike in the last 10 sessions and two closes under the
      5-day peak since).
   5. Entry: the first down close after the snap whose low holds above the pit low. Buy at the next open.
-  Stop: a close below the pit low (exit at the next open). Target: a close at entry + GD_PIT_TARGET_R (2) x risk,
+  Stop: a close below the pit low, or GD_MIN_STOP_ATR (0.5) ATR under entry if that is lower (exit at the next open). Target: a close at entry + GD_PIT_TARGET_R (2) x risk,
   risk = entry - pit low. Time stop: GD_PIT_MAX_DAYS (20) sessions. Costs: 10 bps per side.
 
 The live map adds what this test cannot see (is the low really a -GEX pit, where is the next +GEX shelf); the test
@@ -93,6 +93,8 @@ def backtest(bars, vix_by_date, windows=3):
     """Trades, metrics and walk-forward windows for the pit reversal on one symbol."""
     target_r, max_days = _env("GD_PIT_TARGET_R", 2), int(_env("GD_PIT_MAX_DAYS", 20))
     sig = pit_signals(bars, vix_by_date)
+    atr = _atr_series(bars)
+    min_stop = _env("GD_MIN_STOP_ATR", 0.5)     # the desk's own rule: a stop closer than this is noise
     trades, equity, pos = [], [1.0], None
     invested = 0
     for t in range(1, len(bars)):
@@ -100,9 +102,11 @@ def backtest(bars, vix_by_date, windows=3):
         prev_eq = equity[-1]
         if pos is None and sig[t - 1] is not None:
             entry = o * (1 + COST)
-            risk = entry - sig[t - 1]
+            a = atr[t - 1] if atr[t - 1] == atr[t - 1] else 0.0
+            stop = min(sig[t - 1], entry - min_stop * a)
+            risk = entry - stop
             if risk > 0:
-                pos = {"i": t, "entry": entry, "raw": o, "stop": sig[t - 1], "risk": risk, "base": prev_eq}
+                pos = {"i": t, "entry": entry, "raw": o, "stop": stop, "risk": risk, "base": prev_eq}
         if pos is not None:
             invested += 1
             equity.append(pos["base"] * c / pos["entry"])
@@ -189,8 +193,11 @@ def report(symbols, bars_fn=None, vix_fn=None, years=10):
         by = {}
         for t in pooled:
             by[t["exit"]] = by.get(t["exit"], 0) + 1
+        gw, gl = sum(t["ret"] for t in w), -sum(t["ret"] for t in pooled if t["ret"] <= 0)
         lines.append(f"POOLED: {len(pooled)} trades · win rate {len(w) / len(pooled) * 100:.0f}% · avg "
-                     f"{sum(t['r'] for t in pooled) / len(pooled):+.2f}R · exits " + ", ".join(f"{k} {v}" for k, v in sorted(by.items())))
+                     f"{sum(t['r'] for t in pooled) / len(pooled):+.2f}R · avg return per trade "
+                     f"{sum(t['ret'] for t in pooled) / len(pooled) * 100:+.2f}% · profit factor "
+                     f"{'inf' if not gl else format(gw / gl, '.2f')} · exits " + ", ".join(f"{k} {v}" for k, v in sorted(by.items())))
         if len(pooled) < 30:
             lines.append("Under 30 trades in total: not enough to judge; add tickers.")
     else:

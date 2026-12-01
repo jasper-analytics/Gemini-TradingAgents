@@ -301,6 +301,7 @@ open; stop on a close below the pit low; target 2R; time stop 20 sessions; 10 bp
 (trades, win rate, average R, profit factor, CAGR, Sharpe, drawdown, buy-and-hold, 3 walk-forward windows, and
 whether a signal is live now) and a pooled line: the pattern is rare, so judge it on the pooled trades (30+). It
 uses only prices and the VIX; the live map adds whether the low really is a -GEX pit and where the next +GEX shelf is.
+The stop is never closer than `GD_MIN_STOP_ATR` (0.5) ATR, so one gap through a hair-thin stop cannot read as -20R. The pooled line adds average return per trade and profit factor.
 Settings: `GD_PIT_FLUSH_ATR` (3), `GD_PIT_TARGET_R` (2), `GD_PIT_MAX_DAYS` (20). Survivorship caveat: the tickers are
 today's winners.
 
