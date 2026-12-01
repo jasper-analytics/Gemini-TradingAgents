@@ -1,0 +1,60 @@
+"""Phase 2: `map` logs daily maps and compares them on expiries still open."""
+import json
+
+from gemini_tradingagents import gexmap, maps, options_map
+
+
+def cells(day):
+    # 100 spot, ATR 2. Day 1: +GEX 98 (front 2026-12-02 + middle), +GEX 104. Day 2: 98 middle grew, 104 shrank, 102 new
+    base = [{"kind": "GEX", "strike": 98, "expiry": "2026-12-02", "value_k": 600},
+            {"kind": "GEX", "strike": 98, "expiry": "2026-12-18", "value_k": 400},
+            {"kind": "GEX", "strike": 104, "expiry": "2026-12-18", "value_k": 800},
+            {"kind": "VEX", "strike": 98, "expiry": "2026-12-18", "value_k": 1000}]
+    if day == 1:
+        return base
+    return [{"kind": "GEX", "strike": 98, "expiry": "2026-12-18", "value_k": 700},
+            {"kind": "GEX", "strike": 104, "expiry": "2026-12-18", "value_k": 400},
+            {"kind": "GEX", "strike": 102, "expiry": "2026-12-18", "value_k": -500},
+            {"kind": "VEX", "strike": 98, "expiry": "2026-12-18", "value_k": 1500}]
+
+
+def log(session, day):
+    f = gexmap.features(cells(day), 100.0, session, 2.0, hold_days=10)
+    return {"symbol": "QQQ", "session": session, "spot": 100.0, "atr": 2.0, "cells": cells(day), "features": f}
+
+
+def test_changes_separate_roll_off_from_real_moves():
+    out = "\n".join(maps.changes(log("2026-12-01", 1), log("2026-12-03", 2)))
+    assert "rolled off since then: 2026-12-02 (600K" in out
+    assert "98: GEX 400K -> 700K · GROWING +75%" in out and "VEX change +500K" in out     # roll-off excluded from the base
+    assert "104: GEX 800K -> 400K · SHRINKING -50%" in out
+    assert "102: GEX 0K -> -500K · NEW significant node" in out
+    assert maps.changes(None, log("2026-12-03", 2))[0].startswith("no earlier map")
+
+
+def test_run_map_logs_compares_and_updates_watch_state(tmp_path, monkeypatch):
+    from tests.test_phase1d import bars_seq
+    d = maps.map_dir(tmp_path, "QQQ")
+    d.mkdir(parents=True)
+    (d / "2026-12-01.json").write_text(json.dumps(log("2026-12-01", 1)), encoding="utf-8")
+    (tmp_path / "watch").mkdir()
+    (tmp_path / "watch" / "QQQ.json").write_text(json.dumps({"symbol": "QQQ", "strategies": []}), encoding="utf-8")
+    bars = bars_seq([(99, 100)] * 40)
+
+    def fake_read(llm, sym, last, paths, notes, as_of, last_bar_date=None, atr=None):
+        f = gexmap.features(cells(2), last, "2026-12-03", atr, hold_days=10)
+        return {"use": True, "session": "2026-12-03", "as_of": "2026-12-03T16:00-05:00", "cells": cells(2), "features": f,
+                "warnings": [], "computed": {}, "buckets": {}}, {"status": "ok (used)"}
+    monkeypatch.setattr(options_map, "read", fake_read)
+    monkeypatch.setattr(options_map, "as_text", lambda r, spot=None: "OPTIONS POSITIONING (test)")
+
+    class L:
+        class usage:
+            @staticmethod
+            def table():
+                return "| cost |"
+    out = maps.run_map(L(), "qqq", ["a.webp"], out_dir=tmp_path, bars=bars, vix_closes=[20.0] * 25)
+    assert "# QQQ map · session 2026-12-03" in out and "vs the map of 2026-12-01" in out and "GROWING" in out
+    assert (d / "2026-12-03.json").exists() and (d / "2026-12-03.md").exists()
+    st = json.loads((tmp_path / "watch" / "QQQ.json").read_text())
+    assert st["map_logged"] == "2026-12-03" and st["read"]["floor"] == 98

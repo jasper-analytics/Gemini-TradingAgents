@@ -288,6 +288,20 @@ the floor.
 **Observe mode:** the read is not given to the judge and changes no verdict. Labels become size factors, vetoes or GO
 reasons only after `score` shows they help on your tickers.
 
+### Daily maps: `map` (reader calls only, about $0.50 per ticker)
+
+```
+.venv/bin/gemini-tradingagents map QQQ --gex reports/qqq-gex.webp --gex reports/qqq-vex.webp --gex-asof "2026-12-01 16:00 ET"
+```
+
+Reads the screenshots without a desk run, prints the options block, MAP FEATURES and the GEX/VEX read, and logs the
+map in `reports/maps/SYMBOL/SESSION.json` (+ `.md`). From the second map on it compares with the last one, on
+expiries still open today (an expiry that rolled off is reported as roll-off, not as a shrinking node): significant
+nodes that are **GROWING** 30%+ (real positioning), **SHRINKING** 30%+ (closed out, flagged when price is within 1
+ATR), **NEW**, **faded** or **FLIPPED**, the VEX change at them, and floor, ceiling and King moves. If `watch` has a
+state for the ticker, it takes the new levels, so the next `watch` checks today's floor, pit and polarity levels.
+Settings: `GD_NODE_GROWTH` (0.30), `GD_NODE_SIG` (0.33).
+
 ### Playbook templates: `template` (free, no model calls)
 
 ```

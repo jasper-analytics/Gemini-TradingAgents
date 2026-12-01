@@ -79,7 +79,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(prog="gemini-tradingagents", description="Three proven trading repos, four Gemini 4 models, one verdict.")
     ap.add_argument("--dry-run", action="store_true", help="show every command, call nothing (no key needed)")
     ap.add_argument("--out", default="reports")
-    cmds = {"audit", "doctor", "models", "score", "shadow-backfill", "template", "watch"}
+    cmds = {"audit", "doctor", "map", "models", "score", "shadow-backfill", "template", "watch"}
     takes_value = {"--out", "--only", "--capital", "--report", "--gex", "--gex-note", "--gex-asof", "--earnings", "--years"}
     first = next((a for i, a in enumerate(argv) if not a.startswith("-") and (i == 0 or argv[i - 1] not in takes_value)), None)
     if first and first not in cmds:
@@ -167,7 +167,16 @@ def main(argv=None):
     t = sub.add_parser("template", help="backtest a playbook template on free daily data (no model calls); now: pit reversal")
     t.add_argument("symbols", nargs="+")
     t.add_argument("--years", type=float, default=10)
+    mp = sub.add_parser("map", help="read today's GEX/VEX screenshots only (no desk run), log the map and compare it with the last one")
+    mp.add_argument("symbol")
+    mp.add_argument("--gex", action="append", default=[], metavar="FILE", required=True)
+    mp.add_argument("--gex-asof", metavar="TIME")
     args = ap.parse_args(argv)
+    if args.cmd == "map":
+        from .maps import run_map
+        llm = Gemini(dry_run=args.dry_run)
+        print(run_map(llm, args.symbol, args.gex, args.gex_asof, args.out))
+        return 0
     if args.cmd == "template":
         from .templates import report
         print(report([s.upper() for s in args.symbols], years=args.years))
