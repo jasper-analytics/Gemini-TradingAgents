@@ -203,6 +203,7 @@ def shadow_calls(path):
             kind = "strategy" if str(r.get("source", "")).startswith("strategy") else r.get("source", "")
             out.append({"date": d, "symbol": r["symbol"], "source": r.get("source", ""), "kind": kind, "side": r["side"],
                         "entry": e, "stop": s, "horizon": int(h), "gex": r.get("gex_map") == "used",
+                        "target": _f(r.get("target")), "exit_rule": r.get("exit_rule") or "",
                         "labels": {k: (r.get(k) or "") for k in LABELS}})
     return out
 
@@ -211,6 +212,8 @@ def resolve_shadow(call, bars):
     """Stop first (filled at the stop, or the open if the bar gapped through it), else exit at the close of the
     horizon-th bar. Returns (outcome, result in R, date); outcome is win, loss or open."""
     long_ = call["side"] == "long"
+    if call.get("exit_rule") == "close":
+        return _resolve_on_close(call, bars)
     e, s, R = call["entry"], call["stop"], abs(call["entry"] - call["stop"])
     n = 0
     for b in bars:
@@ -229,6 +232,34 @@ def resolve_shadow(call, bars):
             continue
         r_ = ((px - e) if long_ else (e - px)) / R
         return ("win" if r_ > 0 else "loss"), r_, d
+    return "open", None, None
+
+
+def _resolve_on_close(call, bars):
+    """Template rules: enter at the next open; a close beyond the stop or at the target (same R multiple, measured from
+    the actual entry), or the horizon-th bar, exits at the following open."""
+    long_ = call["side"] == "long"
+    after = [b for b in bars if date.fromisoformat(b[0]) > call["date"]]
+    if not after:
+        return "open", None, None
+    e = after[0][1]
+    s = call["stop"]
+    R = abs(e - s)
+    if R == 0 or (long_ and e <= s) or (not long_ and e >= s):
+        return "loss", -1.0, date.fromisoformat(after[0][0])   # gapped through the stop at the entry
+    t_r = None
+    if call.get("target") is not None and call["entry"] != s:
+        t_r = abs(call["target"] - call["entry"]) / abs(call["entry"] - s)
+    tgt = None if t_r is None else (e + t_r * R if long_ else e - t_r * R)
+    for i, b in enumerate(after):
+        c = b[4]
+        hit = (c < s if long_ else c > s) or (tgt is not None and (c >= tgt if long_ else c <= tgt)) or i + 1 >= call["horizon"]
+        if hit:
+            if i + 1 >= len(after):
+                return "open", None, None
+            px = after[i + 1][1]
+            r_ = ((px - e) if long_ else (e - px)) / R
+            return ("win" if r_ > 0 else "loss"), r_, date.fromisoformat(after[i + 1][0])
     return "open", None, None
 
 

@@ -77,3 +77,28 @@ def test_stop_is_never_closer_than_half_an_atr(monkeypatch):
     assert entry - min(83.0, entry - 0.5 * a) >= 0.5 * a - 1e-9 and t["r"] < 50
     out = templates.report(["AAA"], lambda s: bars, lambda: [(d, 0, 0, 0, c, 0) for d, c in vix.items()], years=1)
     assert "avg return per trade" in out and "profit factor" in out.split("POOLED")[1]
+
+
+def test_live_signal_becomes_a_shadow_and_settles_on_template_rules(tmp_path):
+    from gemini_tradingagents import laws, score
+    bars, vix = pit_case()
+    upto = bars[:47]                                     # the signal bar (index 46) is the last finished bar
+    sigs = templates.live_signals(["IWM"], lambda s: upto, vix, "2026-12-01 03:00 UTC")
+    assert len(sigs) == 1 and sigs[0]["stop"] <= 83.0 and sigs[0]["target"] > sigs[0]["entry"]
+    laws.template_shadows(tmp_path / "shadow.csv", sigs)
+    calls = score.shadow_calls(tmp_path / "shadow.csv")
+    assert calls[0]["exit_rule"] == "close" and calls[0]["source"] == "template A pit reversal"
+    outcome, r, _ = score.resolve_shadow(calls[0], bars)
+    assert outcome == "win" and r > 1.5                  # entry at the next open, target hit on a close, out next open
+    assert score.resolve_shadow(calls[0], upto)[0] == "open"
+
+
+def test_watch_reports_the_template_forward_test(tmp_path, monkeypatch):
+    from gemini_tradingagents import watch
+    bars, vix = pit_case()
+    monkeypatch.setenv("GD_TEMPLATE_SYMBOLS", "IWM,SPY")
+    out = watch.watch(tmp_path, bars_fn=lambda s: bars[:47] if s == "IWM" else bars[:40],
+                      vix_fn=lambda: [(d, 0, 0, 0, c, 0) for d, c in vix.items()])
+    assert "forward test: signal on IWM" in out and (tmp_path / "shadow.csv").exists()
+    monkeypatch.setenv("GD_TEMPLATE_SYMBOLS", "")
+    assert "Template A" not in watch.watch(tmp_path / "x", bars_fn=lambda s: bars, vix_fn=lambda: [])

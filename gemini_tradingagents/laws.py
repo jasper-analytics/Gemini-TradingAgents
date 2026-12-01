@@ -460,7 +460,21 @@ def journal(path, r):
 
 SHADOW_COLUMNS = ["time_utc", "symbol", "source", "side", "entry", "stop", "horizon_days", "gex_map", "final", "judge_reason",
                   "vol_state", "vix", "earnings_in", "post_expiry",
-                  "phase", "configuration", "alignment", "fit", "playbook", "size_tier", "reward_r", "warnings"]
+                  "phase", "configuration", "alignment", "fit", "playbook", "size_tier", "reward_r", "warnings",
+                  "target", "exit_rule"]
+
+
+def template_shadows(path, signals, vol=None):
+    """Live template signals as shadow trades (forward test). exit_rule 'close' = the template's own rules: entry at the
+    next open, stop and target checked on closes, exit at the following open."""
+    if not signals:
+        return
+    v = (vol or {}).get("vix") or {}
+    _append_csv(path, SHADOW_COLUMNS, [{"time_utc": s["time_utc"], "symbol": s["symbol"], "source": s["source"], "side": s["side"],
+                                        "entry": s["entry"], "stop": s["stop"], "target": s["target"], "exit_rule": "close",
+                                        "horizon_days": s["horizon"], "gex_map": "", "final": "template",
+                                        "judge_reason": s.get("note", "")[:160], "vol_state": v.get("state") or "curl down",
+                                        "vix": v.get("vix") or "", "playbook": "A"} for s in signals])
 
 
 def shadow_journal(path, r):

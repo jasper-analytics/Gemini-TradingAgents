@@ -158,6 +158,28 @@ def _stats(trades, equity, bars):
             "bh_cagr": (closes[-1] / closes[0]) ** (1 / years) - 1, "bh_sharpe": bmu / bsd * math.sqrt(252) if bsd else 0.0}
 
 
+def live_signals(symbols, bars_fn, vix_by_date, now_utc):
+    """Pit-reversal signals on the last finished bar, as shadow-trade dicts (entry = last close for reference; the
+    forward test fills at the next open). Errors skip a symbol."""
+    target_r, max_days = _env("GD_PIT_TARGET_R", 2), int(_env("GD_PIT_MAX_DAYS", 20))
+    min_stop = _env("GD_MIN_STOP_ATR", 0.5)
+    out = []
+    for s in symbols:
+        try:
+            bars = bars_fn(s)
+            sig = pit_signals(bars, vix_by_date)
+        except Exception:
+            continue
+        if not bars or sig[-1] is None:
+            continue
+        c, a = bars[-1][4], _atr_series(bars)[-1]
+        stop = min(sig[-1], c - min_stop * a)
+        out.append({"time_utc": f"{bars[-1][0]} 21:00 UTC", "symbol": s, "source": "template A pit reversal", "side": "long",
+                    "entry": round(c, 4), "stop": round(stop, 4), "target": round(c + target_r * (c - stop), 4),
+                    "horizon": max_days, "note": f"pit low {sig[-1]:g}, VIX curl down; generated {now_utc}"})
+    return out
+
+
 def _pct(x):
     return "n/a" if x is None else f"{x * 100:+.1f}%"
 

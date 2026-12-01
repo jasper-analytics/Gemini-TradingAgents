@@ -305,6 +305,13 @@ The stop is never closer than `GD_MIN_STOP_ATR` (0.5) ATR, so one gap through a 
 Settings: `GD_PIT_FLUSH_ATR` (3), `GD_PIT_TARGET_R` (2), `GD_PIT_MAX_DAYS` (20). Survivorship caveat: the tickers are
 today's winners.
 
+**Forward test:** `watch` checks the template on `GD_TEMPLATE_SYMBOLS` (default `SPY,QQQ,IWM,DIA`; empty turns it
+off) after each close. A live signal is written to `shadow.csv` as a shadow trade (source "template A pit
+reversal", not an order), and `score` settles it on the template's own rules: entry at the next open, stop and 2R
+target checked on closes, exit at the following open, 20 sessions at most. The 10-year test passed on the broad
+indexes only (profit factor 1.4-1.9) and not on single stocks or sector ETFs, so this collects out-of-sample trades
+before the template gets any say.
+
 **Latest walk-forward window:** a backtest whose most recent window lost money is marked LATEST WINDOW LOST MONEY,
 and Python blocks a trade that follows that strategy (trailing or target exit), however good its 10-year totals
 look. `GD_NEED_LAST_WINDOW=0` turns this off.

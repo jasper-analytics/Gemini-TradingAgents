@@ -251,14 +251,36 @@ def check(st, bars, run=run_strategy, today=None, now=None, vix_closes=None):
     return lines, trig
 
 
+def template_section(out_dir, bars_fn, vix_fn=None):
+    """Forward test of the pit-reversal template on GD_TEMPLATE_SYMBOLS (default SPY,QQQ,IWM,DIA; empty turns it
+    off): live signals go to shadow.csv, and `score` settles them with the template's own rules."""
+    from . import laws, templates
+    syms = [x.strip().upper() for x in os.environ.get("GD_TEMPLATE_SYMBOLS", "SPY,QQQ,IWM,DIA").split(",") if x.strip()]
+    if not syms:
+        return []
+    try:
+        vix = {b[0]: b[4] for b in finished_bars(data.VIX, [list(b) for b in (vix_fn or data.vix_bars)()])[0]}
+        sigs = templates.live_signals(syms, lambda s: finished_bars(s, [list(b) for b in bars_fn(s)])[0], vix,
+                                      datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"))
+    except Exception as e:
+        return [f"Template A (pit reversal) forward test: not checked ({str(e)[:120]})"]
+    if not sigs:
+        return [f"Template A (pit reversal) forward test on {', '.join(syms)}: no signal today"]
+    laws.template_shadows(Path(out_dir) / "shadow.csv", sigs, {"vix": {"state": "curl down", "vix": vix[max(vix)] if vix else None}})
+    return [f"Template A (pit reversal) forward test: signal on {', '.join(s['symbol'] for s in sigs)} "
+            "(recorded in shadow.csv as shadow trades, not orders: entry at the next open, stop on a close below "
+            + "; ".join(f"{s['symbol']} {s['stop']:g}" for s in sigs) + ", 2R target, 20 sessions)"]
+
+
 def watch(out_dir="reports", symbols=None, bars_fn=None, vix_fn=None):
     d = state_dir(out_dir)
+    tmpl = template_section(out_dir, bars_fn or data.daily_bars, vix_fn)
     files = sorted(d.glob("*.json")) if d.is_dir() else []
     if symbols:
         files = [f for f in files if f.stem in {s.upper() for s in symbols}]
     if not files:
         return ("Nothing to watch yet. Every full run from now on saves its strategies and the judge's conditions in "
-                f"{d}/; `watch` checks them for free.")
+                f"{d}/; `watch` checks them for free." + ("\n" + "\n".join(tmpl) if tmpl else ""))
     bars_fn = bars_fn or data.daily_bars
     try:
         vix_closes = [b[4] for b in finished_bars(data.VIX, [list(b) for b in (vix_fn or data.vix_bars)()])[0]]
@@ -279,4 +301,4 @@ def watch(out_dir="reports", symbols=None, bars_fn=None, vix_fn=None):
             todo.append(st["symbol"])
     head = f"Watch · {datetime.now(timezone.utc):%Y-%m-%d %H:%M} UTC · no model calls\n" + (
         f"Full run suggested: {', '.join(todo)}\n" if todo else "No full run needed today.\n")
-    return head + "\n" + "\n".join(out).rstrip()
+    return head + "\n" + "\n".join(out + tmpl).rstrip()
