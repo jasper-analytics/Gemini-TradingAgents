@@ -28,8 +28,9 @@ def map_dir(out_dir, sym):
     return Path(out_dir) / "maps" / sym.upper()
 
 
-def _net(cells, kind, alive_from=None):
-    """Net value per strike across expiries (only expiries on or after alive_from, when given)."""
+def _net(cells, kind, alive_from=None, keep=()):
+    """Net value per strike across expiries. With alive_from (a session date), expiries on or before it are left out
+    (they expired by that session's close) unless they are in `keep` (expiries the current map still shows)."""
     out = {}
     for c in cells or []:
         if c.get("kind") != kind:
@@ -39,7 +40,7 @@ def _net(cells, kind, alive_from=None):
         except (KeyError, TypeError, ValueError):
             continue
         e = str(c.get("expiry") or "")[:10]
-        if alive_from and e and e < alive_from:
+        if alive_from and e and e <= alive_from and e not in keep:
             continue
         out[k] = out.get(k, 0.0) + v
     return out
@@ -58,14 +59,16 @@ def changes(prev, cur):
     f = cur["features"]
     today = cur["session"]
     lo, hi = f["zone"]
-    g_now, g_old = _net(cur["cells"], "GEX"), _net(prev.get("cells"), "GEX", alive_from=today)
+    keep = {str(c.get("expiry"))[:10] for c in cur.get("cells") or []}
+    g_now, g_old = _net(cur["cells"], "GEX"), _net(prev.get("cells"), "GEX", alive_from=today, keep=keep)
     g_old_all = _net(prev.get("cells"), "GEX")
-    v_now, v_old = _net(cur["cells"], "VEX"), _net(prev.get("cells"), "VEX", alive_from=today)
+    v_now, v_old = _net(cur["cells"], "VEX"), _net(prev.get("cells"), "VEX", alive_from=today, keep=keep)
     king = abs(f["king"]["value_k"]) or 1.0
     sig = _env("GD_NODE_SIG", 0.33) * king
     grow = _env("GD_NODE_GROWTH", 0.30)
     out = [f"vs the map of {prev['session']} (spot {prev.get('spot')} -> {cur['spot']}); compared on expiries still open today"]
-    rolled = sorted({str(c.get("expiry"))[:10] for c in prev.get("cells") or [] if str(c.get("expiry"))[:10] < today})
+    rolled = sorted({str(c.get("expiry"))[:10] for c in prev.get("cells") or []
+                     if str(c.get("expiry"))[:10] <= today and str(c.get("expiry"))[:10] not in keep})
     if rolled:
         gone = sum(abs(g_old_all.get(k, 0) - g_old.get(k, 0)) for k in g_old_all)
         out.append(f"rolled off since then: {', '.join(rolled)} ({gone:,.0f}K of GEX across strikes)")
@@ -170,7 +173,7 @@ def run_map_info(llm, sym, paths, as_of=None, out_dir="reports", bars=None, vix_
     from . import market
     return text, {"symbol": sym, "ok": True, "use": gmap.get("use"), "warnings": gmap.get("warnings") or [], "changes": ch,
                   "summary": market.summarize(cur), "expiry_week": playbook.expiry_week(f) if f else [],
-                  "log": str(d / f"{session}.md"), "paths": pfile}
+                  "log": str(d / f"{session}.md"), "paths": pfile, "cur": cur, "bars": bars}
 
 
 def find_pairs(out_dir):
@@ -186,12 +189,14 @@ def find_pairs(out_dir):
     return out
 
 
-def daily(llm, session, out_dir="reports", time_et="16:00", symbols=None, now=None, run=None, watch_fn=None):
-    """The morning routine: `map` for every screenshot pair in out_dir (or the given symbols), then `watch`, with one
-    short summary. Screenshots not changed in the last GD_DAILY_MAX_AGE_HOURS (20) are skipped: they are probably
-    yesterday's files."""
+def daily(llm, session, out_dir="reports", time_et="16:00", symbols=None, now=None, run=None, watch_fn=None, bars_fn=None):
+    """The morning routine: `map` for every screenshot pair in out_dir (or the given symbols), up to
+    GD_DAILY_WORKERS (4) at a time and until GD_DAILY_BUDGET (10 USD, list price) is spent; then `watch`; then the HTML
+    report (reports/daily/<session>.html). Screenshots not changed in the last GD_DAILY_MAX_AGE_HOURS (20) are skipped:
+    they are probably an older day's files. Tickers mapped in the last 7 days but not today get a tab from their last map."""
     import time
-    from . import market
+    from concurrent.futures import ThreadPoolExecutor
+    from . import data, market, report
     run = run or run_map_info
     pairs = find_pairs(out_dir)
     if symbols:
@@ -199,33 +204,76 @@ def daily(llm, session, out_dir="reports", time_et="16:00", symbols=None, now=No
     if not pairs:
         return f"No screenshot pairs found in {out_dir}/ (name them <ticker>-gex.webp and <ticker>-vex.webp)."
     max_age = float(os.environ.get("GD_DAILY_MAX_AGE_HOURS") or 20) * 3600
+    budget = float(os.environ.get("GD_DAILY_BUDGET") or 10)
+    workers = max(1, int(float(os.environ.get("GD_DAILY_WORKERS") or 4)))
     now = now or time.time()
+    spent = lambda: sum(r[4] for r in llm.usage.rows) if hasattr(llm, "usage") else 0.0
+    cost0 = spent()
     out = [f"# Daily · session {session} · maps as of {session} {time_et} ET", ""]
-    cost0 = sum(r[4] for r in llm.usage.rows) if hasattr(llm, "usage") else 0.0
-    for sym, files in pairs.items():
+    skipped, fresh = [], {}
+    for sym in report.order(list(pairs)):
+        files = pairs[sym]
         stale = [Path(f).name for f in files if now - Path(f).stat().st_mtime > max_age]
         if stale:
-            out.append(f"## {sym}: SKIPPED, {', '.join(stale)} not updated in the last {max_age / 3600:g} hours (yesterday's screenshot?)")
-            continue
-        try:
-            _, info = run(llm, sym, files, f"{session} {time_et} ET", out_dir)
-        except Exception as e:
-            out.append(f"## {sym}: failed ({str(e)[:200]})")
-            continue
-        if not info.get("ok"):
-            out.append(f"## {sym}: map not read (see above)")
-            continue
+            skipped.append(f"{sym} (screenshot not updated)")
+            out.append(f"## {sym}: SKIPPED, {', '.join(stale)} not updated in the last {max_age / 3600:g} hours")
+        else:
+            fresh[sym] = files
+    infos, todo = {}, list(fresh)
+    while todo:
+        if spent() - cost0 >= budget:
+            skipped += [f"{s} (daily budget ${budget:g} reached)" for s in todo]
+            out += [f"## {s}: SKIPPED, daily budget ${budget:g} reached" for s in todo]
+            break
+        batch, todo = todo[:workers], todo[workers:]
+
+        def one(sym):
+            try:
+                return sym, run(llm, sym, fresh[sym], f"{session} {time_et} ET", out_dir)[1], None
+            except Exception as e:
+                return sym, None, e
+        with ThreadPoolExecutor(max_workers=len(batch)) as ex:
+            for sym, info, err in ex.map(one, batch):
+                if err is not None:
+                    out.append(f"## {sym}: failed ({str(err)[:200]})")
+                elif not info.get("ok"):
+                    out.append(f"## {sym}: map not read")
+                else:
+                    infos[sym] = info
+    for sym in report.order(list(infos)):
+        info = infos[sym]
         x = info.get("summary") or {}
         head = f"## {sym}" + (f": {x.get('regime')} · King {x.get('king'):g} · floor {x.get('floor')} · ceiling {x.get('ceiling')}" if x else "")
         out.append(head + ("" if info.get("use") else " · NOT USED"))
         out += [f"  ! {w}" for w in info.get("warnings") or []]
         out += [f"  expiry week: {w}" for w in info.get("expiry_week") or []]
         out += ["  " + c.strip() for c in info.get("changes") or []]
-        out.append(f"  (full map: {info.get('log')}" + (f" · path chart: {info['paths']})" if info.get("paths") else ")"))
+    # tickers mapped recently but not today: a tab from their last map
+    bars_fn = bars_fn or (lambda s: data.daily_bars(s))
+    mroot = Path(out_dir) / "maps"
+    for d in (sorted(mroot.iterdir()) if mroot.is_dir() else []):
+        sym = d.name
+        if sym in infos or not d.is_dir():
+            continue
+        log = market.latest(out_dir, sym, session)
+        if not log or not log.get("features"):
+            continue
+        try:
+            bars = bars_fn(sym)
+        except Exception:
+            continue
+        infos[sym] = {"cur": log, "bars": bars, "summary": market.summarize(log), "stale": True, "warnings": [],
+                      "changes": [], "expiry_week": playbook.expiry_week(log["features"]), "use": log.get("use")}
     b = market.backdrop(out_dir, session)
     out += ["", "## Market backdrop", market.text(b)]
-    cost = (sum(r[4] for r in llm.usage.rows) - cost0) if hasattr(llm, "usage") else 0.0
-    out += ["", f"Reader cost today: ${cost:.2f} (list price)", "", (watch_fn or _watch)(out_dir)]
+    out += ["", f"Reader cost today: ${spent() - cost0:.2f} (list price, budget ${budget:g})"]
+    wtxt = (watch_fn or _watch)(out_dir)
+    try:
+        rpath = report.write(out_dir, session, infos, wtxt, b, skipped)
+        out += [f"Report: {rpath}  (open it in your browser)"]
+    except Exception as e:
+        out += [f"(report not written: {str(e)[:200]})"]
+    out += ["", wtxt]
     return "\n".join(out)
 
 

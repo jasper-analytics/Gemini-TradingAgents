@@ -25,7 +25,7 @@ def latest(out_dir, sym, asof):
     if not logs:
         return None
     age = (date.fromisoformat(asof) - date.fromisoformat(logs[-1].stem)).days
-    if age > float(os.environ.get("GD_MARKET_MAX_DAYS") or 5):
+    if age > float(os.environ.get("GD_MARKET_MAX_DAYS") or 7):
         return None
     try:
         return json.loads(logs[-1].read_text(encoding="utf-8"))

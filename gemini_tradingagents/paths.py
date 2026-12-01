@@ -41,6 +41,29 @@ def _net(cells, kind="GEX"):
     return dict(t)
 
 
+def main_expiry(cells, kind="GEX"):
+    """Strike -> the expiry of its largest cell (by size), the date that level mostly lives in."""
+    best = {}
+    for c in cells or []:
+        try:
+            if c.get("kind") != kind:
+                continue
+            k, v = float(c["strike"]), abs(float(c["value_k"]))
+        except (KeyError, TypeError, ValueError):
+            continue
+        if k not in best or v > best[k][0]:
+            best[k] = (v, str(c.get("expiry") or "")[:10])
+    return {k: e for k, (v, e) in best.items()}
+
+
+def _md(e):
+    try:
+        d = date.fromisoformat(e)
+        return f"{d:%b} {d.day}"
+    except (ValueError, TypeError):
+        return e or ""
+
+
 def levels(f, cells):
     """Significant GEX levels in the active zone: King + nodes >= the significance threshold + secondary levels."""
     g = _net(cells)
@@ -212,6 +235,7 @@ def svg(sym, bars, f, cells, sc, regime):
             a(f'<text x="{px - 2:.1f}" y="{T + 10}" text-anchor="end" fill="#b08900">exp {ex[5:]}</text>')
     # levels
     king = f["king"]["strike"]
+    mexp = main_expiry(cells)
     for k, v in lv.items():
         if not (ymin <= k <= ymax):
             continue
@@ -219,7 +243,8 @@ def svg(sym, bars, f, cells, sc, regime):
         wdt = 2.2 if k == king else 1.1
         tag = ("King " if k == king else "") + ("floor " if k == f.get("floor") else "") + ("ceiling " if k == f.get("ceiling") else "")
         a(f'<line x1="{L}" y1="{y(k):.1f}" x2="{L + pw}" y2="{y(k):.1f}" stroke="{col}" stroke-width="{wdt}" opacity="0.8"/>')
-        a(f'<text x="{L + 3}" y="{y(k) - 3:.1f}" fill="{col}">{html.escape(tag)}{k:g} ({"+" if v > 0 else "-"}GEX {abs(v) / 1000:,.1f}M)</text>')
+        a(f'<text x="{L + 3}" y="{y(k) - 3:.1f}" fill="{col}">{html.escape(tag)}{k:g} ({"+" if v > 0 else "-"}GEX {abs(v) / 1000:,.1f}M'
+          f'{" · " + _md(mexp.get(k)) if mexp.get(k) else ""})</text>')
     # candles
     cw = max(2.0, pw / slots * 0.6)
     for i, b in enumerate(bars):
@@ -233,8 +258,29 @@ def svg(sym, bars, f, cells, sc, regime):
     return e, (W, H, L, R, T, B, pw, xs, y, ymin, ymax, x0, proj, lv, g, closes_all)
 
 
+STYLE = """body{font-family:Helvetica,Arial,sans-serif;margin:18px;color:#222;max-width:1160px}table{border-collapse:collapse;margin:8px 0 16px}
+td,th{border:1px solid #ddd;padding:4px 8px;font-size:13px;text-align:left;vertical-align:top}th{background:#f5f5f5}
+.note{color:#666;font-size:12px}"""
+
+NOTE = """<p class="note">Grey bands: air pockets (little positioning, price moves through quickly). Blue cone: expected range,
+spot &plusmn; ATR &times; &radic;days. Dashed gold lines: the King's and pins' expiries. Level labels: strike (sign, net
+GEX across expiries &middot; the expiry most of it sits in). A node's sign says how price moves through it, not which way it
+goes. Observe mode: research only, not financial advice.</p>"""
+
+
 def page(sym, all_bars, f, cells, vol_state=None, title_extra=""):
     """The whole HTML page."""
+    esc = html.escape
+    return f"""<!DOCTYPE html><html><head><meta charset="utf-8"><title>{esc(sym)} paths {esc(str(f.get('session')))}</title>
+<style>{STYLE}</style></head><body>
+<h2 style="margin:0">{esc(sym)}: potential paths {esc(title_extra)}</h2>
+{body(sym, all_bars, f, cells, vol_state)}
+{NOTE}
+</body></html>"""
+
+
+def body(sym, all_bars, f, cells, vol_state=None, levels_table=True):
+    """The chart and its tables, without the page around them (the daily report puts several in one page)."""
     closes = [b[4] for b in all_bars]
     emas_full = {n: ema(closes, n) for n in (20, 50, 200) if len(closes) >= n}
     regime, sc = scenarios(f, cells, vol_state)
@@ -288,26 +334,19 @@ def page(sym, all_bars, f, cells, vol_state=None, title_extra=""):
     rows = "".join(f"<tr><td style='color:{pcol[s['name']]};font-weight:bold'>{s['name']}</td><td>{esc(s['trigger'])}</td>"
                    f"<td>{s['target']:g} ({(s['target'] - spot) / f['atr']:+.1f} ATR)</td><td>~{s['days']}</td><td>{esc(s['why'])}</td></tr>"
                    for s in sc)
-    lv_rows = "".join(f"<tr><td>{k:g}</td><td>{'+' if v > 0 else '-'}GEX</td><td>{v / 1000:,.2f}M</td>"
-                      f"<td>{(k - spot) / f['atr']:+.1f}</td></tr>" for k, v in lv.items())
     ema_line = " · ".join(f"EMA{n} {s[-1]:.2f}" for n, s in emas_full.items())
     sub = (f"session {esc(str(f.get('session')))} · spot {spot:g} · ATR {f['atr']:.2f} · <b>{regime}</b> near spot · "
            f"vol {esc(str(vol_state))} · {ema_line}")
-    return f"""<!DOCTYPE html><html><head><meta charset="utf-8"><title>{esc(sym)} paths {esc(str(f.get('session')))}</title>
-<style>body{{font-family:Helvetica,Arial,sans-serif;margin:18px;color:#222;max-width:1160px}}table{{border-collapse:collapse;margin:8px 0 16px}}
-td,th{{border:1px solid #ddd;padding:4px 8px;font-size:13px;text-align:left;vertical-align:top}}th{{background:#f5f5f5}}
-.note{{color:#666;font-size:12px}}</style></head><body>
-<h2 style="margin:0">{esc(sym)}: potential paths {esc(title_extra)}</h2><div class="note">{sub}</div>
+    mexp = main_expiry(cells)
+    lv_rows = "".join(f"<tr><td>{k:g}</td><td>{'+' if v > 0 else '-'}GEX</td><td>{v / 1000:,.2f}M</td>"
+                      f"<td>{esc(mexp.get(k, ''))}</td><td>{(k - spot) / f['atr']:+.1f}</td></tr>" for k, v in lv.items())
+    return f"""<div class="note">{sub}</div>
 {''.join(parts)}
 <h3>Paths (conditions, not forecasts)</h3>
 <table><tr><th>Path</th><th>Trigger</th><th>Target</th><th>Sessions</th><th>Why</th></tr>{rows}</table>
 <div class="note">EMA confluence: {esc('; '.join(conf)) if conf else 'none within 0.3 ATR of a level'}</div>
-<h3>Significant GEX levels in the active zone ({f['zone'][0]:g}-{f['zone'][1]:g})</h3>
-<table><tr><th>Strike</th><th>Sign</th><th>Net GEX</th><th>ATR from spot</th></tr>{lv_rows}</table>
-<p class="note">Grey bands: air pockets (little positioning, price moves through quickly). Blue cone: expected range,
-spot &plusmn; ATR &times; &radic;days. Dashed gold lines: the King's and pins' expiries. A node's sign says how price
-moves through it, not which way it goes. Observe mode: research only, not financial advice.</p>
-</body></html>"""
+""" + (f"""<h3>Significant GEX levels in the active zone ({f['zone'][0]:g}-{f['zone'][1]:g})</h3>
+<table><tr><th>Strike</th><th>Sign</th><th>Net GEX</th><th>Main expiry</th><th>ATR from spot</th></tr>{lv_rows}</table>""" if levels_table else "")
 
 
 def write(path, sym, all_bars, f, cells, vol_state=None, title_extra=""):

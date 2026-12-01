@@ -317,6 +317,23 @@ King, floor and ceiling, warnings, expiry-week notes and overnight changes, the 
 and the `watch` output. A screenshot not changed in the last `GD_DAILY_MAX_AGE_HOURS` (20) is skipped: it is
 probably yesterday's file. `--only SPX,QQQ` limits the tickers.
 
+### Daily report (`reports/daily/<session>.html`)
+
+`daily` ends by writing one HTML page with an **Overview** tab and a tab per index and ticker (order:
+`GD_REPORT_TICKERS`, default SPX, QQQ, NVDA, AAPL, MSFT, AMZN, AVGO, MU, AMD, TSLA, GOOGL, META). Overview: market
+backdrop table and one row per ticker (regime, King, floor, ceiling, biggest level change, `watch` alerts, last full
+run), tickers sorted by what needs attention. Each tab: the path chart (levels labelled with their main expiry), a
+**level-changes** table (net GEX now vs the previous map and vs about a week earlier, on expiries still open: options
+that expired by the session's close are left out), and **what to watch**: expiry-week notes, the GEX/VEX read, the
+latest full run's verdict, judge's reasons, the analyst's key risks and "proven wrong if", "revisit if" conditions
+(full runs up to `GD_REPORT_RUN_DAYS` (7) days old, with the agents' file name) and today's `watch` lines. Tickers
+mapped in the last 7 days but not today get a tab from their last map, marked as such. Open a tab directly with
+`#AAPL` at the end of the file's address.
+
+Maps are read `GD_DAILY_WORKERS` (4) at a time; reading stops when the day's reader spend reaches `GD_DAILY_BUDGET`
+(10 USD, list price) and the report names the tickers skipped. Suggested cadence: screenshots at the close of Monday
+and Wednesday; `watch` every morning.
+
 ### Market backdrop (observe mode)
 
 Every full run reads the newest logged maps of `GD_MARKET_SYMBOLS` (default `SPX,QQQ`, at most `GD_MARKET_MAX_DAYS`
