@@ -76,7 +76,7 @@ def save_state(r, out_dir):
             code_file = d / f"{sym}-s{b['index']}.py"
             shutil.copyfile(src, code_file)
         strategies.append({k: b.get(k) for k in ("index", "name", "signal_now", "signal_since", "sharpe", "trades",
-                                                 "profit_factor", "wf_profitable", "wf_windows")}
+                                                 "profit_factor", "wf_profitable", "wf_windows", "wf_last_return")}
                           | {"code_file": code_file.name if code_file else None})
     m = r.get("metrics") or {}
     st = {"symbol": sym, "generated": r.get("generated"), "final": r.get("final"), "last_close": m.get("last_close"),
@@ -179,7 +179,10 @@ def check(st, bars, run=run_strategy, today=None, now=None, vix_closes=None):
     atr_d = lambda lvl: f"{abs(last - lvl) / atr:.1f} ATR" if atr else "?"
     live_now = {}
     for s in st.get("strategies") or []:
-        tag = f"  strategy {s['index']}: {s['name']} (Sharpe {s.get('sharpe') if s.get('sharpe') is not None else 'n/a'})"
+        sh = s.get("sharpe")
+        tag = f"  strategy {s['index']}: {s['name']} (Sharpe {'n/a' if sh is None else format(sh, '.2f')}"
+        lr = s.get("wf_last_return")
+        tag += f"; LOST {lr * 100:+.1f}% in its latest window: Python blocks trades on it)" if lr is not None and lr < 0 else ")"
         cf = s.get("code_file")
         if not cf:
             lines.append(tag + ": no saved code, cannot recheck")

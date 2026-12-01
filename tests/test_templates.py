@@ -54,7 +54,7 @@ def test_report_pools_and_survives_a_bad_ticker():
             raise ValueError("no data")
         return bars
     out = templates.report(["AAA", "BAD"], bars_fn, lambda: [(d, 0, 0, 0, c, 0) for d, c in vix.items()], years=1)
-    assert "AAA: trades 1" in out and "BAD: no test (ValueError" in out and "POOLED: 1 trades" in out and "Under 30" in out
+    assert "AAA: trades 1" in out and "BAD: no test (ValueError" in out and "POOLED: 1 trades" in out and "under 30 trades" in out
 
 
 def test_latest_window_loss_blocks_the_strategy_it_follows():
@@ -102,3 +102,23 @@ def test_watch_reports_the_template_forward_test(tmp_path, monkeypatch):
     assert "forward test: signal on IWM" in out and (tmp_path / "shadow.csv").exists()
     monkeypatch.setenv("GD_TEMPLATE_SYMBOLS", "")
     assert "Template A" not in watch.watch(tmp_path / "x", bars_fn=lambda s: bars, vix_fn=lambda: [])
+
+
+def test_variant_skips_a_signal_far_above_the_pit():
+    bars, vix = pit_case()
+    a = templates._atr_series(bars)[46]
+    far = (bars[46][4] - 83.0) / a                     # how many ATR the signal close sits above the pit low
+    assert templates.pit_signals(bars, vix, max_entry_atr=far + 0.1)[46] == 83.0
+    assert templates.pit_signals(bars, vix, max_entry_atr=far - 0.1)[46] is None
+    out = templates.report(["AAA"], lambda s: bars, lambda: [(d, 0, 0, 0, c, 0) for d, c in vix.items()], years=1)
+    assert "VARIANT (decided before testing)" in out and "    variant: trades" in out and "POOLED VARIANT" in out
+
+
+def test_watch_rounds_sharpe_and_marks_a_lost_latest_window():
+    from gemini_tradingagents import watch
+    from tests.test_watch import fake_run
+    from tests.test_phase1d import bars_seq, state
+    st = state(None, [{"index": 1, "name": "Pullback", "signal_now": "long", "sharpe": 0.4115605972148939,
+                       "wf_last_return": -0.031, "code_file": "AMZN-s1.py"}])
+    lines, _ = watch.check(st, bars_seq([(98, 100)] * 33), run=fake_run({"AMZN-s1.py": 1.0}), vix_closes=None)
+    assert any("(Sharpe 0.41; LOST -3.1% in its latest window" in l for l in lines)

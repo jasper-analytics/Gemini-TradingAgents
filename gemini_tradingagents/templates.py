@@ -51,8 +51,9 @@ def _atr_series(bars, n=14):
     return out
 
 
-def pit_signals(bars, vix_by_date):
-    """For each bar index: None, or the pit low that an entry at the next open would use."""
+def pit_signals(bars, vix_by_date, max_entry_atr=None):
+    """For each bar index: None, or the pit low that an entry at the next open would use. max_entry_atr (variant):
+    skip a signal whose close is more than that many ATR above the pit low (the bounce already ran)."""
     flush_atr = _env("GD_PIT_FLUSH_ATR", 3)
     atr = _atr_series(bars)
     dates = [b[0] for b in bars]
@@ -82,6 +83,8 @@ def pit_signals(bars, vix_by_date):
             continue        # only the first pullback after the snap
         if not (bars[t][4] < bars[t - 1][4] and bars[t][3] > pit):
             continue
+        if max_entry_atr and bars[t][4] - pit > max_entry_atr * a:
+            continue
         k = vix_pos[dates[t]]
         st = data.vol_state(vix_closes[max(0, k - 40):k + 1])
         if st and st["state"] == "curl down":
@@ -89,10 +92,10 @@ def pit_signals(bars, vix_by_date):
     return sig
 
 
-def backtest(bars, vix_by_date, windows=3):
+def backtest(bars, vix_by_date, windows=3, max_entry_atr=None):
     """Trades, metrics and walk-forward windows for the pit reversal on one symbol."""
     target_r, max_days = _env("GD_PIT_TARGET_R", 2), int(_env("GD_PIT_MAX_DAYS", 20))
-    sig = pit_signals(bars, vix_by_date)
+    sig = pit_signals(bars, vix_by_date, max_entry_atr)
     atr = _atr_series(bars)
     min_stop = _env("GD_MIN_STOP_ATR", 0.5)     # the desk's own rule: a stop closer than this is noise
     trades, equity, pos = [], [1.0], None
@@ -167,7 +170,7 @@ def live_signals(symbols, bars_fn, vix_by_date, now_utc):
     for s in symbols:
         try:
             bars = bars_fn(s)
-            sig = pit_signals(bars, vix_by_date)
+            sig = pit_signals(bars, vix_by_date, _env("GD_PIT_MAX_ENTRY_ATR", 0) or None)
         except Exception:
             continue
         if not bars or sig[-1] is None:
@@ -191,10 +194,14 @@ def report(symbols, bars_fn=None, vix_fn=None, years=10):
     vix = {d: c for d, _, _, _, c, _ in (vix_fn or (lambda: data.daily_bars(data.VIX, days=days)))()}
     lines = [f"PLAYBOOK A: PIT REVERSAL (price + VIX only, {years:g} years of daily bars, 10 bps per side, "
              f"target {_env('GD_PIT_TARGET_R', 2):g}R, time stop {_env('GD_PIT_MAX_DAYS', 20):g} sessions)"]
-    pooled = []
+    var_k = _env("GD_PIT_VARIANT_ENTRY_ATR", 2)
+    lines.append(f"VARIANT (decided before testing): skip a signal whose close is more than {var_k:g} ATR above the pit low")
+    pooled, pooled_v = [], []
     for s in symbols:
         try:
-            r = backtest(bars_fn(s), vix)
+            b_ = bars_fn(s)
+            r = backtest(b_, vix)
+            rv = backtest(b_, vix, max_entry_atr=var_k) if var_k else None
         except Exception as e:      # one bad ticker never stops the rest
             lines.append(f"{s}: no test ({type(e).__name__}: {e})")
             continue
@@ -208,20 +215,29 @@ def report(symbols, bars_fn=None, vix_fn=None, years=10):
         lines.append(f"    buy-and-hold: CAGR {_pct(r['bh_cagr'])} · Sharpe {r['bh_sharpe']:.2f}")
         lines.append("    walk-forward: " + " · ".join(f"{w['start'][:7]} to {w['end'][:7]} {_pct(w['return'])} ({w['trades']} trades)"
                                                        for w in r["windows"]))
+        if rv is not None:
+            pooled_v += rv["trades"]
+            pv = rv["profit_factor"]
+            lines.append(f"    variant: trades {rv['n']} · profit factor "
+                         f"{'n/a' if pv is None else ('inf' if pv == float('inf') else format(pv, '.2f'))} · CAGR {_pct(rv['cagr'])} · windows "
+                         + " / ".join(_pct(w["return"]) for w in rv["windows"]))
         if r["signal_now"] or r["open"]:
             lines.append(f"    NOW: {'entry signal on the last bar (buy at the next open)' if r['signal_now'] else 'a trade is open'}")
-    if pooled:
-        w = [t for t in pooled if t["ret"] > 0]
+    for name, pl in (("POOLED", pooled), ("POOLED VARIANT", pooled_v if var_k else None)):
+        if pl is None:
+            continue
+        if not pl:
+            lines.append(f"{name}: no trades")
+            continue
+        w = [t for t in pl if t["ret"] > 0]
         by = {}
-        for t in pooled:
+        for t in pl:
             by[t["exit"]] = by.get(t["exit"], 0) + 1
-        gw, gl = sum(t["ret"] for t in w), -sum(t["ret"] for t in pooled if t["ret"] <= 0)
-        lines.append(f"POOLED: {len(pooled)} trades · win rate {len(w) / len(pooled) * 100:.0f}% · avg "
-                     f"{sum(t['r'] for t in pooled) / len(pooled):+.2f}R · avg return per trade "
-                     f"{sum(t['ret'] for t in pooled) / len(pooled) * 100:+.2f}% · profit factor "
+        gw, gl = sum(t["ret"] for t in w), -sum(t["ret"] for t in pl if t["ret"] <= 0)
+        lines.append(f"{name}: {len(pl)} trades · win rate {len(w) / len(pl) * 100:.0f}% · avg "
+                     f"{sum(t['r'] for t in pl) / len(pl):+.2f}R · avg return per trade "
+                     f"{sum(t['ret'] for t in pl) / len(pl) * 100:+.2f}% · profit factor "
                      f"{'inf' if not gl else format(gw / gl, '.2f')} · exits " + ", ".join(f"{k} {v}" for k, v in sorted(by.items())))
-        if len(pooled) < 30:
-            lines.append("Under 30 trades in total: not enough to judge; add tickers.")
-    else:
-        lines.append("POOLED: no trades")
+        if len(pl) < 30:
+            lines.append(f"{name}: under 30 trades in total: not enough to judge; add tickers.")
     return "\n".join(lines)

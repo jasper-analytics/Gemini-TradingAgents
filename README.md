@@ -312,6 +312,11 @@ target checked on closes, exit at the following open, 20 sessions at most. The 1
 indexes only (profit factor 1.4-1.9) and not on single stocks or sector ETFs, so this collects out-of-sample trades
 before the template gets any say.
 
+**No-chase variant:** every `template` run also tests one rule fixed before seeing its results: skip a signal whose
+close is more than `GD_PIT_VARIANT_ENTRY_ATR` (2) ATR above the pit low (the bounce has already run, so the stop
+under the pit is far and the 2R target out of reach). Each ticker gets a "variant" line and there is a POOLED
+VARIANT line. The live forward test keeps the original rules unless `GD_PIT_MAX_ENTRY_ATR` is set (0 = off).
+
 **Latest walk-forward window:** a backtest whose most recent window lost money is marked LATEST WINDOW LOST MONEY,
 and Python blocks a trade that follows that strategy (trailing or target exit), however good its 10-year totals
 look. `GD_NEED_LAST_WINDOW=0` turns this off.
