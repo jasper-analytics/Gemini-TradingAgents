@@ -161,7 +161,7 @@ def gex_split(cs):
 
 
 
-LABELS = ("vol_state", "phase", "alignment", "configuration", "fit", "playbook", "size_tier")
+LABELS = ("vol_state", "phase", "alignment", "configuration", "fit", "playbook", "size_tier", "market")
 
 
 def label_table(done, label, min_n=1):

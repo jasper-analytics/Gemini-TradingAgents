@@ -84,7 +84,7 @@ def features(cells, spot, session, atr, hold_days=None):
     vtiny = _env("GD_POCKET", "0.10") * vmax
     king_cells = [c for c in cs if c["kind"] == "GEX" and c["strike"] == king_k]
     king_exp = max(king_cells, key=lambda c: abs(c["value_k"]))["expiry"] if king_cells else None
-    f = {"spot": spot, "atr": atr, "hold_days": hold, "zone": [round(zone[0], 2), round(zone[1], 2)],
+    f = {"spot": spot, "atr": atr, "hold_days": hold, "session": session.isoformat(), "zone": [round(zone[0], 2), round(zone[1], 2)],
          "thresholds_k": {"significant": round(sig, 1), "pocket": round(pocket, 1)},
          "layers": {name: sorted({c["expiry"] for c in cs if c["layer"] == name}) for name, _, _ in LAYERS},
          "king": {"strike": king_k, "value_k": round(king_v, 1), "sign": _s(_sgn(king_v)), "expiry": king_exp,

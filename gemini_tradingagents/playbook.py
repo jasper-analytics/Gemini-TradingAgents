@@ -71,11 +71,36 @@ def phase(f, vol):
     return "1 calm (long gamma)" if gpos else "unclear"
 
 
+def expiry_week(f):
+    """Into a large expiry within GD_EXPIRY_WEEK_SESSIONS (5): price tends to drift toward the strike it carries,
+    and the pull ends right after it (charm, pinning). One line per King or pin zone whose main expiry is that close."""
+    from datetime import date
+    from .data import _weekdays_between
+    if not f or not f.get("session"):
+        return []
+    n_max = int(float(os.environ.get("GD_EXPIRY_WEEK_SESSIONS") or 5))
+    s = date.fromisoformat(f["session"])
+    out, seen = [], set()
+    items = [(f["king"]["strike"], f["king"].get("expiry"), "King")] + [(p["strike"], p.get("expiry"), "pin") for p in f.get("pin_zones") or []]
+    for k, e, what in items:
+        if not e or (k, e) in seen:
+            continue
+        seen.add((k, e))
+        try:
+            n = _weekdays_between(s, date.fromisoformat(str(e)[:10]))
+        except ValueError:
+            continue
+        if 0 < n <= n_max:
+            out.append(f"into {str(e)[:10]} ({n} session{'s' if n > 1 else ''}): drift toward the {what} {k:g}; the pull ends after that expiry")
+    return out
+
+
 def structure(f, vol):
     """The read that doesn't depend on a trade."""
     if not f:
         return {"available": False, "vol_state": vol_of(vol)}
     return {"available": True, "vol_state": vol_of(vol), "configuration": f["configuration"]["label"],
+            "expiry_week": expiry_week(f),
             "alignment_near": f["alignment"]["near"]["label"], "alignment_back": f["alignment"]["back"]["label"],
             "vex_middle": vex_read(f, vol, "middle"), "vex_back": vex_read(f, vol, "back"), "phase": phase(f, vol),
             "king": f["king"], "floor": f["floor"], "ceiling": f["ceiling"]}
@@ -247,6 +272,7 @@ def text(structure_read, reads):
         head = [f"- volatility: {s['vol_state']} · phase: {s['phase']}",
                 f"- configuration: {s['configuration']} · alignment near-term {s['alignment_near']}, back {s['alignment_back']}",
                 f"- VEX (8-30d): {s['vex_middle'] or 'n/a'}" + (f" · VEX (31-90d): {s['vex_back']}" if s.get("vex_back") else "")]
+        head += [f"- expiry week: {x}" for x in s.get("expiry_week") or []]
     body = []
     for r in reads:
         line = (f"- **{r['source']}** ({r['side']}, {r['strategy_type']}): fit **{r.get('fit')}** · playbook {r.get('playbook')} · "
@@ -259,7 +285,7 @@ def text(structure_read, reads):
     return "\n".join(head + (body or ["- no candidate trade this run"]))
 
 
-LABEL_COLUMNS = ["phase", "configuration", "alignment", "fit", "playbook", "size_tier", "reward_r", "warnings"]
+LABEL_COLUMNS = ["phase", "configuration", "alignment", "fit", "playbook", "size_tier", "reward_r", "warnings", "market"]
 
 
 def labels(structure_read, trade_read=None):
@@ -272,4 +298,4 @@ def labels(structure_read, trade_read=None):
             "alignment": s.get("alignment_near", "") if s.get("available") else "",
             "fit": first(t.get("fit")), "playbook": (t.get("playbook") or "").split(" ")[0] if t else "",
             "size_tier": first(t.get("size_tier")), "reward_r": "" if t.get("reward_r") is None else t["reward_r"],
-            "warnings": "|".join(t.get("warning_codes") or [])}
+            "warnings": "|".join(t.get("warning_codes") or []), "market": s.get("market", "")}

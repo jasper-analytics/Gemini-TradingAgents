@@ -211,7 +211,7 @@ def run(llm, sym, out_dir, capital=10_000, dry_run=False, only=None, deep=False,
             order.update(trail_atr=ta, trail_amount=round(ta * m["atr14"], 2), max_hold_days=verdict.get("max_hold_days"),
                          strategy=verdict.get("strategy"))
     shadows = shadow_candidates(final, order, verdict, backtests, com_txt, m) if not dry_run else []
-    gex_read = map_read(gmap, vol, verdict, order, shadows, backtests, bars, m)
+    gex_read = map_read(gmap, vol, verdict, order, shadows, backtests, bars, m, out_dir=out_dir)
     return {"plan_txt": ptxt, "symbol": sym, "generated": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"), "metrics_txt": mtxt,
             "metrics": {k: m.get(k) for k in ("last_close", "date", "atr14")}, "vol": vol, "vol_txt": vtxt, "stages": st, "judge": verdict, "judge_engine": engine, "calc": calc,
             "rules": {"verdict": rv, "reasons": rreasons, "size_factor": factor},
@@ -337,7 +337,7 @@ def shadow_candidates(final, order, verdict, backtests, committee_text, m):
     return out
 
 
-def map_read(gmap, vol, verdict, order, shadows, backtests, bars, m):
+def map_read(gmap, vol, verdict, order, shadows, backtests, bars, m, out_dir=None):
     """Playbook read (observe mode): labels for the trade taken, or for each shadow candidate. Never changes a verdict."""
     from . import playbook
     f = (gmap or {}).get("features") if gmap and gmap.get("use") else None
@@ -349,8 +349,12 @@ def map_read(gmap, vol, verdict, order, shadows, backtests, bars, m):
     else:
         cands += [{**s, "name": s["source"]} for s in shadows or []]
     try:
-        return {"structure": playbook.structure(f, vol),
-                "trades": [playbook.read(f, vol, c, bars, m.get("atr14")) for c in cands]}
+        from . import market
+        b = market.backdrop(out_dir, m.get("date")) if out_dir and m.get("date") else None
+        st = playbook.structure(f, vol)
+        st["market"] = b["label"] if b else ""
+        return {"structure": st, "market": b,
+                "trades": [market.apply(playbook.read(f, vol, c, bars, m.get("atr14")), b) for c in cands]}
     except Exception as e:   # observe-only context: never lose a run over it
         return {"structure": {"available": False, "vol_state": "n/a"}, "trades": [], "error": str(e)[:160]}
 
@@ -360,7 +364,9 @@ def map_read_text(r):
     g = r.get("gex_read")
     if not g:
         return "- not computed"
-    return playbook.text(g["structure"], g["trades"]) + (f"\n- (read error: {g['error']})" if g.get("error") else "")
+    from . import market
+    mk = "\n\nMarket backdrop (latest logged index maps):\n" + market.text(g.get("market")) if "market" in g else ""
+    return playbook.text(g["structure"], g["trades"]) + (f"\n- (read error: {g['error']})" if g.get("error") else "") + mk
 
 
 def shadow_text(r):

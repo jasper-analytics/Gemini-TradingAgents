@@ -305,6 +305,29 @@ The reader copies strikes within the active zone plus 20% (between 5% and 10% of
 so dense index grids (SPX, QQQ) stay fast and within the output limit. Gemini calls wait up to `GD_HTTP_TIMEOUT`
 (600) seconds. A failed read prints the error. The reader may answer with up to `GD_READER_MAX_TOKENS` (65536) tokens; an answer cut off at that limit is never cached, and the same window is read again in `GD_READER_BANDS` (3) strike bands in parallel and joined (dense grids such as QQQ), with a warning that names any band that could not be read.
 
+### Morning routine in one command: `daily`
+
+```
+.venv/bin/gemini-tradingagents daily 2026-12-01
+```
+
+Finds every screenshot pair in `reports/` named `<ticker>-gex.<ext>` / `<ticker>-vex.<ext>`, runs `map` for each
+(maps taken at `--time` New York time, default 16:00), then `watch`, and prints one summary: each ticker's regime,
+King, floor and ceiling, warnings, expiry-week notes and overnight changes, the market backdrop, the day's reader cost
+and the `watch` output. A screenshot not changed in the last `GD_DAILY_MAX_AGE_HOURS` (20) is skipped: it is
+probably yesterday's file. `--only SPX,QQQ` limits the tickers.
+
+### Market backdrop (observe mode)
+
+Every full run reads the newest logged maps of `GD_MARKET_SYMBOLS` (default `SPX,QQQ`, at most `GD_MARKET_MAX_DAYS`
+(5) days old) and reports, under the GEX/VEX read, each index's regime near its price (long or short gamma), King,
+floor (and whether it fades this week), ceiling and pins. A `market` label (long / short / mixed) goes into
+journal.csv and shadow.csv, and a long trade gets the warning `market_short_gamma` when an index is short gamma with
+no floor within 1.5 ATR. Not given to the judge; `score` shows whether it matters.
+
+**Expiry week:** when the King or a pin zone's main expiry is within `GD_EXPIRY_WEEK_SESSIONS` (5) sessions, the read
+adds "into <expiry> (n sessions): drift toward <strike>; the pull ends after that expiry".
+
 ### Playbook templates: `template` (free, no model calls)
 
 ```

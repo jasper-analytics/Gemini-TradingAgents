@@ -116,6 +116,11 @@ def update_watch_state(out_dir, sym, gmap):
 
 def run_map(llm, sym, paths, as_of=None, out_dir="reports", bars=None, vix_closes=None):
     """Read, log and compare. Returns the printed text."""
+    return run_map_info(llm, sym, paths, as_of, out_dir, bars, vix_closes)[0]
+
+
+def run_map_info(llm, sym, paths, as_of=None, out_dir="reports", bars=None, vix_closes=None):
+    """As run_map, plus a short summary dict for `daily`."""
     from .watch import finished_bars
     sym = sym.upper()
     bars = bars if bars is not None else finished_bars(sym, data.daily_bars(sym))[0]
@@ -123,9 +128,9 @@ def run_map(llm, sym, paths, as_of=None, out_dir="reports", bars=None, vix_close
     gmap, stage = options_map.read(llm, sym, m.get("last_close"), paths, (), as_of, last_bar_date=m.get("date"), atr=m.get("atr14"))
     if not gmap:
         err = (stage or {}).get("stderr") or ""
-        return (f"{sym}: map not read ({(stage or {}).get('status', 'no images')})" + (f"\n  error: {err[:400]}" if err else "")
+        return ((f"{sym}: map not read ({(stage or {}).get('status', 'no images')})" + (f"\n  error: {err[:400]}" if err else "")
                 + ("\n  (a timeout or a cut-off answer usually means too many cells: try GD_GEX_WINDOW_PCT=5 or a "
-                   "screenshot with fewer expiries)" if err else ""))
+                   "screenshot with fewer expiries)" if err else "")), {"symbol": sym, "ok": False})
     if vix_closes is None:
         try:
             vix_closes = [b[4] for b in finished_bars(data.VIX, list(data.vix_bars()))[0]]
@@ -138,12 +143,13 @@ def run_map(llm, sym, paths, as_of=None, out_dir="reports", bars=None, vix_close
            "use": gmap.get("use"), "warnings": gmap.get("warnings"), "cells": gmap.get("cells"), "features": f,
            "vol_state": playbook.vol_of(vol)}
     prev = previous(out_dir, sym, session)
+    ch = changes(prev, cur)
     lines = [f"# {sym} map · session {session} · as of {gmap.get('as_of')} · spot {m.get('last_close'):.2f} · ATR {m.get('atr14'):.2f}",
              "", "Status: " + ("used" if gmap.get("use") else "NOT USED") + ("" if not gmap.get("warnings") else
                                                                           " · " + " · ".join(gmap["warnings"])), "",
              "```", options_map.as_text({**gmap, "use": True}), "```", "",
              "## GEX/VEX read (observe mode)", playbook.text(playbook.structure(f, vol), []), "",
-             "## Changes since the last logged map", *changes(prev, cur)]
+             "## Changes since the last logged map", *ch]
     if gmap.get("use") and update_watch_state(out_dir, sym, gmap):
         lines += ["", f"`watch` state for {sym} updated with these levels (floor, pit, polarity, GEX strikes)."]
     lines += ["", "## Cost", llm.usage.table()]
@@ -152,4 +158,68 @@ def run_map(llm, sym, paths, as_of=None, out_dir="reports", bars=None, vix_close
     (d / f"{session}.json").write_text(json.dumps(cur, indent=1), encoding="utf-8")
     text = "\n".join(lines)
     (d / f"{session}.md").write_text(text + "\n", encoding="utf-8")
-    return text
+    from . import market
+    return text, {"symbol": sym, "ok": True, "use": gmap.get("use"), "warnings": gmap.get("warnings") or [], "changes": ch,
+                  "summary": market.summarize(cur), "expiry_week": playbook.expiry_week(f) if f else [],
+                  "log": str(d / f"{session}.md")}
+
+
+def find_pairs(out_dir):
+    """{SYMBOL: [gex file, vex file]} from screenshots named <symbol>-gex.<ext> and <symbol>-vex.<ext> in out_dir."""
+    out = {}
+    for p in sorted(Path(out_dir).glob("*-gex.*")):
+        if p.suffix.lower() not in (".png", ".jpg", ".jpeg", ".webp"):
+            continue
+        sym = p.name[:-len("-gex" + p.suffix)]
+        v = next((q for q in Path(out_dir).glob(f"{sym}-vex.*") if q.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp")), None)
+        if v:
+            out[sym.upper()] = [str(p), str(v)]
+    return out
+
+
+def daily(llm, session, out_dir="reports", time_et="16:00", symbols=None, now=None, run=None, watch_fn=None):
+    """The morning routine: `map` for every screenshot pair in out_dir (or the given symbols), then `watch`, with one
+    short summary. Screenshots not changed in the last GD_DAILY_MAX_AGE_HOURS (20) are skipped: they are probably
+    yesterday's files."""
+    import time
+    from . import market
+    run = run or run_map_info
+    pairs = find_pairs(out_dir)
+    if symbols:
+        pairs = {s: p for s, p in pairs.items() if s in {x.upper() for x in symbols}}
+    if not pairs:
+        return f"No screenshot pairs found in {out_dir}/ (name them <ticker>-gex.webp and <ticker>-vex.webp)."
+    max_age = float(os.environ.get("GD_DAILY_MAX_AGE_HOURS") or 20) * 3600
+    now = now or time.time()
+    out = [f"# Daily · session {session} · maps as of {session} {time_et} ET", ""]
+    cost0 = sum(r[4] for r in llm.usage.rows) if hasattr(llm, "usage") else 0.0
+    for sym, files in pairs.items():
+        stale = [Path(f).name for f in files if now - Path(f).stat().st_mtime > max_age]
+        if stale:
+            out.append(f"## {sym}: SKIPPED, {', '.join(stale)} not updated in the last {max_age / 3600:g} hours (yesterday's screenshot?)")
+            continue
+        try:
+            _, info = run(llm, sym, files, f"{session} {time_et} ET", out_dir)
+        except Exception as e:
+            out.append(f"## {sym}: failed ({str(e)[:200]})")
+            continue
+        if not info.get("ok"):
+            out.append(f"## {sym}: map not read (see above)")
+            continue
+        x = info.get("summary") or {}
+        head = f"## {sym}" + (f": {x.get('regime')} · King {x.get('king'):g} · floor {x.get('floor')} · ceiling {x.get('ceiling')}" if x else "")
+        out.append(head + ("" if info.get("use") else " · NOT USED"))
+        out += [f"  ! {w}" for w in info.get("warnings") or []]
+        out += [f"  expiry week: {w}" for w in info.get("expiry_week") or []]
+        out += ["  " + c.strip() for c in info.get("changes") or []]
+        out.append(f"  (full map: {info.get('log')})")
+    b = market.backdrop(out_dir, session)
+    out += ["", "## Market backdrop", market.text(b)]
+    cost = (sum(r[4] for r in llm.usage.rows) - cost0) if hasattr(llm, "usage") else 0.0
+    out += ["", f"Reader cost today: ${cost:.2f} (list price)", "", (watch_fn or _watch)(out_dir)]
+    return "\n".join(out)
+
+
+def _watch(out_dir):
+    from .watch import watch
+    return watch(out_dir)

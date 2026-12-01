@@ -386,7 +386,7 @@ def combine(a, b):
 
 
 JOURNAL_COLUMNS = ["time_utc", "symbol", "final", "judge", "rules", "laws", "decision", "entry", "stop", "target_1",
-                   "target_2", "p_win", "ev_r", "qty", "laws_not_passed", "gex_map", "exit_mode", "trail", "max_hold_days", "vol_state", "vix", "earnings_in", "post_expiry", "phase", "configuration", "alignment", "fit", "playbook", "size_tier", "reward_r", "warnings"]
+                   "target_2", "p_win", "ev_r", "qty", "laws_not_passed", "gex_map", "exit_mode", "trail", "max_hold_days", "vol_state", "vix", "earnings_in", "post_expiry", "phase", "configuration", "alignment", "fit", "playbook", "size_tier", "reward_r", "warnings", "market"]
 
 
 def _append_csv(path, columns, rows):
@@ -461,7 +461,7 @@ def journal(path, r):
 SHADOW_COLUMNS = ["time_utc", "symbol", "source", "side", "entry", "stop", "horizon_days", "gex_map", "final", "judge_reason",
                   "vol_state", "vix", "earnings_in", "post_expiry",
                   "phase", "configuration", "alignment", "fit", "playbook", "size_tier", "reward_r", "warnings",
-                  "target", "exit_rule"]
+                  "target", "exit_rule", "market"]
 
 
 def template_shadows(path, signals, vol=None):
