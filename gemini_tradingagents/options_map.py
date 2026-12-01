@@ -262,6 +262,7 @@ def check(read, sym, last_close, as_of_flag=None, mtimes=(), now=None, last_bar_
             # the reader only copies strikes within the window, so a star outside it cannot be checked
             warn.append(f"{k}: the map's largest cell ({sk:g}, {star.get('expiry')}, {float(star['value_k']):,.1f}K) is "
                         f"{abs(sk / last_close - 1) * 100:.0f}% from spot, outside the copied range (±{w * 100:g}%); not checked")
+            r.setdefault("star_outside", []).append([warn[-1], sk])
             continue
         king = computed[k]["king"]
         if abs(king["value_k"] - float(star["value_k"])) > max(1.0, abs(float(star["value_k"])) * 0.01):
@@ -485,6 +486,10 @@ def read(llm, sym, last_close, paths=(), notes=(), as_of=None, dry_run=False, la
         from . import gexmap
         try:
             r["features"] = gexmap.features(r["cells"], last_close, r.get("session") or date.today().isoformat(), atr)
+            z = (r["features"] or {}).get("zone")
+            if z:   # a star outside the zone the desk reads cannot move any level it uses: not worth a warning
+                drop = {msg for msg, sk in r.get("star_outside") or [] if not (z[0] <= sk <= z[1])}
+                r["warnings"] = [x for x in r.get("warnings") or [] if x not in drop]
         except Exception as e:   # features are extra context: never lose the map over them
             r.setdefault("warnings", []).append(f"map features not computed: {str(e)[:120]}")
     status = "ok (used)" if r["use"] else "not used: " + "; ".join(x for x in r["warnings"] if "not used" in x)

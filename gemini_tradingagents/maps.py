@@ -150,6 +150,15 @@ def run_map_info(llm, sym, paths, as_of=None, out_dir="reports", bars=None, vix_
              "```", options_map.as_text({**gmap, "use": True}), "```", "",
              "## GEX/VEX read (observe mode)", playbook.text(playbook.structure(f, vol), []), "",
              "## Changes since the last logged map", *ch]
+    pfile = None
+    if f:
+        from . import paths
+        try:
+            pfile = paths.write(map_dir(out_dir, sym) / f"{session}-paths.html", sym, bars, f, gmap.get("cells"), playbook.vol_of(vol))
+        except Exception as e:      # a picture is extra: never lose the map over it
+            lines += ["", f"(path chart not drawn: {str(e)[:120]})"]
+    if pfile:
+        lines += ["", f"Path chart: {pfile}"]
     if gmap.get("use") and update_watch_state(out_dir, sym, gmap):
         lines += ["", f"`watch` state for {sym} updated with these levels (floor, pit, polarity, GEX strikes)."]
     lines += ["", "## Cost", llm.usage.table()]
@@ -161,7 +170,7 @@ def run_map_info(llm, sym, paths, as_of=None, out_dir="reports", bars=None, vix_
     from . import market
     return text, {"symbol": sym, "ok": True, "use": gmap.get("use"), "warnings": gmap.get("warnings") or [], "changes": ch,
                   "summary": market.summarize(cur), "expiry_week": playbook.expiry_week(f) if f else [],
-                  "log": str(d / f"{session}.md")}
+                  "log": str(d / f"{session}.md"), "paths": pfile}
 
 
 def find_pairs(out_dir):
@@ -212,7 +221,7 @@ def daily(llm, session, out_dir="reports", time_et="16:00", symbols=None, now=No
         out += [f"  ! {w}" for w in info.get("warnings") or []]
         out += [f"  expiry week: {w}" for w in info.get("expiry_week") or []]
         out += ["  " + c.strip() for c in info.get("changes") or []]
-        out.append(f"  (full map: {info.get('log')})")
+        out.append(f"  (full map: {info.get('log')}" + (f" · path chart: {info['paths']})" if info.get("paths") else ")"))
     b = market.backdrop(out_dir, session)
     out += ["", "## Market backdrop", market.text(b)]
     cost = (sum(r[4] for r in llm.usage.rows) - cost0) if hasattr(llm, "usage") else 0.0

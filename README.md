@@ -328,6 +328,20 @@ no floor within 1.5 ATR. Not given to the judge; `score` shows whether it matter
 **Expiry week:** when the King or a pin zone's main expiry is within `GD_EXPIRY_WEEK_SESSIONS` (5) sessions, the read
 adds "into <expiry> (n sessions): drift toward <strike>; the pull ends after that expiry".
 
+### Path chart (`reports/maps/<TICKER>/<date>-paths.html`, and `<TICKER>-<stamp>-paths.html` for full runs)
+
+One self-contained HTML page per map: the last 60 sessions as candles with EMA 20/50/200, the significant GEX levels
+(King, floor, ceiling, secondary levels) with a strike-by-strike GEX profile, air pockets, an expected-range cone
+(ATR x sqrt(days)) with the King's and pins' expiries, and three conditional paths with trigger, target and reason:
+**Base** (long gamma: drift toward the King or pin into its expiry; short gamma: two-way swings), **Up** (a close
+above the first level overhead) and **Down** (a close below the floor; "fast" across air pockets or negative gamma).
+Path length = (distance / ATR)^2 sessions. EMAs within 0.3 ATR of a level are listed as confluence. Conditions, not
+forecasts.
+
+**Secondary levels:** when the King is 3x the next node or more (QQQ's 660 on Nov 30), King-relative thresholds hide
+every other level, so MAP FEATURES lists a second tier (33%+ of the next largest node). Labels are unchanged.
+A starred cell outside the active zone no longer raises a warning.
+
 ### Playbook templates: `template` (free, no model calls)
 
 ```

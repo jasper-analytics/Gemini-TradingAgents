@@ -212,12 +212,20 @@ def run(llm, sym, out_dir, capital=10_000, dry_run=False, only=None, deep=False,
                          strategy=verdict.get("strategy"))
     shadows = shadow_candidates(final, order, verdict, backtests, com_txt, m) if not dry_run else []
     gex_read = map_read(gmap, vol, verdict, order, shadows, backtests, bars, m, out_dir=out_dir)
+    paths_file = None
+    if gmap and gmap.get("use") and gmap.get("features") and not dry_run:
+        from . import paths, playbook
+        try:
+            paths_file = paths.write(Path(out_dir) / f"{sym}-{stamp}-paths.html", sym, bars, gmap["features"], gmap.get("cells"),
+                                     playbook.vol_of(vol), "(full run)")
+        except Exception:
+            paths_file = None
     return {"plan_txt": ptxt, "symbol": sym, "generated": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"), "metrics_txt": mtxt,
             "metrics": {k: m.get(k) for k in ("last_close", "date", "atr14")}, "vol": vol, "vol_txt": vtxt, "stages": st, "judge": verdict, "judge_engine": engine, "calc": calc,
             "rules": {"verdict": rv, "reasons": rreasons, "size_factor": factor},
             "laws": {"verdict": lv, "results": lres, "size_factor": lfactor, "numbers": lnums}, "final": final, "order": order,
             "options_map": gmap, "options_stage": gstage, "agents_file": str(agents_file) if agents_file else None,
-            "shadows": shadows, "gex_read": gex_read}
+            "shadows": shadows, "gex_read": gex_read, "paths_file": paths_file}
 
 
 def laws_table(r):
@@ -273,7 +281,7 @@ Computed in Python:
 {shadow_text(r)}
 
 ## GEX/VEX read (observe mode: not given to the judge, changes no verdict)
-{map_read_text(r)}
+{map_read_text(r)}{chr(10) + chr(10) + "Path chart: " + r["paths_file"] if r.get("paths_file") else ""}
 
 ## Revisit if (checked daily by `gemini-tradingagents watch`, free)
 {revisit_text(j)}

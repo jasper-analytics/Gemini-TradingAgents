@@ -166,6 +166,15 @@ def features(cells, spot, session, atr, hold_days=None):
                        "ceiling": life(f["ceiling"], g_near.get(f["ceiling"], 0.0) if f["ceiling"] is not None else 0.0)}
     later_b = [k for k in g_later if inzone(k) and k < spot and g_later[k] >= sig]
     f["floor_after_front"] = max(later_b, key=lambda k: g_later[k]) if later_b else None
+    # a dominant King (3x the next node or more) makes King-relative thresholds blind to every other level:
+    # list the next tier separately, scaled to the largest node other than the King (labels are unchanged)
+    others = sorted((abs(v) for k, v in g_all.items() if k != king_k), reverse=True)
+    f["secondary"] = []
+    if others and abs(king_v) >= 3 * others[0]:
+        sec = _env("GD_NODE_SIG", "0.33") * others[0]
+        f["secondary"] = [{"strike": k, "sign": _s(_sgn(g_all[k])), "value_k": round(g_all[k], 1),
+                           "distance_atr": round((k - spot) / atr, 2)}
+                          for k in sorted(g_all) if k != king_k and inzone(k) and abs(g_all[k]) >= sec]
     f["dormant"] = [{"strike": k, "sign": _s(_sgn(g_all[k])), "share_of_king": round(abs(g_all[k]) / abs(king_v), 2)}
                     for k in sorted(g_all) if abs(g_all[k]) >= sig and not inzone(k)]
     return f
@@ -201,6 +210,9 @@ def text(f):
         fa = f.get("floor_after_front")
         lines.append("Shelf life: mostly front-week, so it fades after this week's expiries: " + "; ".join(ex)
                      + f". Floor after the front week: {'none significant' if fa is None else format(fa, 'g')}")
+    if f.get("secondary"):
+        lines.append("Secondary levels (the King dominates; 33%+ of the next largest node): " + ", ".join(
+            f"{x['strike']:g} ({x['sign']}, {x['value_k']:,.0f}K)" for x in f["secondary"]))
     if f["gatekeepers"]:
         lines.append("Gatekeepers between spot and the King: " + ", ".join(f"{g['strike']:g} ({g['sign']}, {g['share_of_king']:.0%} of King)" for g in f["gatekeepers"]))
     if f["air_pockets"]:
