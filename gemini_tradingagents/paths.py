@@ -16,6 +16,7 @@ says how price moves through it, not which way it goes.
 """
 import html
 import math
+import re
 from collections import defaultdict
 from datetime import date
 
@@ -145,10 +146,16 @@ def scenarios(f, cells, vol_state=None):
         pins = [p for p in f.get("pin_zones") or [] if abs(p["strike"] - spot) <= atr
                 and (fl_ is None or p["strike"] >= fl_) and (ce_ is None or p["strike"] <= ce_)]
         tgt = pins[0]["strike"] if pins else spot
-        why = (f"pin zone {tgt:g} into {pins[0]['expiry']}" if pins else
+        n = hold
+        if pins and session and pins[0].get("expiry"):
+            try:
+                n = max(1, min(2 * hold, _weekdays_between(session, date.fromisoformat(pins[0]["expiry"]))))
+            except ValueError:
+                pass
+        why = (f"pin zone {tgt:g} into {pins[0]['expiry']}; the pull ends after that expiry" if pins else
                f"{regime} near spot; the King {king:g} lies outside the floor-ceiling band" if regime == "long gamma"
                else "no clear magnet near spot: range")
-        out.append({"name": "Base", "trigger": "nothing breaks", "target": tgt, "days": hold, "why": why})
+        out.append({"name": "Base", "trigger": "nothing breaks", "target": tgt, "days": n, "why": why})
     above = [k for k in lv if k > spot + 0.1 * atr]
     below = [k for k in lv if k < spot - 0.1 * atr]
     # up: trigger = the first level overhead (the ceiling when it is the first)
@@ -208,6 +215,12 @@ def _expiries_ahead(f, n):
     return [(d, e, e in big) for d, e in out]
 
 
+def uid(sym):
+    """Ids inside one SVG must be unique in the page: the daily report holds many charts, most of them in hidden
+    tabs, and a clip path or arrow marker referenced from a hidden chart is not applied."""
+    return re.sub(r"[^A-Za-z0-9]", "", str(sym)) or "x"
+
+
 def svg(sym, bars, f, cells, sc, regime):
     W, H = 1120, 560
     L, R, T, B = 60, 190, 30, 40          # margins; R holds the GEX profile
@@ -224,13 +237,17 @@ def svg(sym, bars, f, cells, sc, regime):
     ymin, ymax = min(ys_vals), max(ys_vals)
     pad = (ymax - ymin) * 0.05 or 1
     ymin, ymax = ymin - pad, ymax + pad
+    core = list(lv) + [s["target"] for s in sc] + [spot + atr, spot - atr]
+    if (max(core) - min(core)) / (ymax - ymin) < 0.35:
+        H = 760             # long price history squeezes the levels: give the chart more height
     y = lambda p: T + (ymax - p) / (ymax - ymin) * (H - T - B)
     e = []
     a = e.append
     a(f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" font-family="Helvetica,Arial,sans-serif" font-size="11">')
     a(f'<rect width="{W}" height="{H}" fill="#ffffff"/>')
-    a(f'<defs><clipPath id="plot"><rect x="{L}" y="{T}" width="{W - L - R}" height="{H - T - B}"/></clipPath></defs>')
-    a('<g clip-path="url(#plot)">')
+    u = uid(sym)
+    a(f'<defs><clipPath id="plot-{u}"><rect x="{L}" y="{T}" width="{W - L - R}" height="{H - T - B}"/></clipPath></defs>')
+    a(f'<g clip-path="url(#plot-{u})">')
     # air pockets
     for p in f.get("air_pockets") or []:
         y1, y2 = y(min(p["to"], ymax)), y(max(p["from"], ymin))
@@ -242,12 +259,14 @@ def svg(sym, bars, f, cells, sc, regime):
     up = [(xs(len(bars) - 1 + d), y(spot + atr * math.sqrt(d))) for d in range(0, proj + 1)]
     dn = [(xs(len(bars) - 1 + d), y(spot - atr * math.sqrt(d))) for d in range(proj, -1, -1)]
     a('<polygon points="' + " ".join(f"{px:.1f},{py:.1f}" for px, py in up + dn) + '" fill="#dbe9f6" opacity="0.7"/>')
+    nbig = 0
     for d, ex, big in _expiries_ahead(f, proj):
         px = xs(len(bars) - 1 + d)
         a(f'<line x1="{px:.1f}" y1="{T}" x2="{px:.1f}" y2="{H - B}" stroke="{"#b08900" if big else "#bbb"}" '
           f'stroke-dasharray="2,3" stroke-width="{1.5 if big else 0.8}"/>')
         if big:
-            a(f'<text x="{px - 2:.1f}" y="{T + 10}" text-anchor="end" fill="#b08900">exp {ex[5:]}</text>')
+            a(f'<text x="{px - 2:.1f}" y="{T + 10 + 12 * nbig}" text-anchor="end" fill="#b08900">exp {ex[5:]}</text>')
+            nbig += 1
     # levels
     king = f["king"]["strike"]
     mexp = main_expiry(cells)
@@ -325,14 +344,14 @@ def body(sym, all_bars, f, cells, vol_state=None, levels_table=True):
     for s in sc:
         tx, ty = xs(n_show - 1 + s["days"]), y(min(max(s["target"], ymin), ymax))
         a(f'<line x1="{x0:.1f}" y1="{y(spot):.1f}" x2="{tx:.1f}" y2="{ty:.1f}" stroke="{pcol[s["name"]]}" stroke-width="2" '
-          f'stroke-dasharray="6,4" marker-end="url(#arr{s["name"]})"/>')
+          f'stroke-dasharray="6,4" marker-end="url(#arr{s["name"]}-{uid(sym)})"/>')
         ly = ty - 6
         while any(abs(ly - p) < 12 for p in used):
             ly += 12
         used.append(ly)
         a(f'<text x="{tx - 4:.1f}" y="{ly:.1f}" text-anchor="end" fill="{pcol[s["name"]]}" font-weight="bold">{s["name"]} {s["target"]:g}</text>')
     a("<defs>" + "".join(
-        f'<marker id="arr{k}" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6 z" fill="{v}"/></marker>'
+        f'<marker id="arr{k}-{uid(sym)}" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6 z" fill="{v}"/></marker>'
         for k, v in pcol.items()) + "</defs>")
     # spot marker
     a(f'<circle cx="{x0:.1f}" cy="{y(spot):.1f}" r="3.5" fill="#000"/>')

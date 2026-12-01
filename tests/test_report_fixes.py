@@ -72,3 +72,19 @@ def test_full_run_found_in_archive(tmp_path):
     (tmp_path / "archive" / "AAPL-20261201-1110.md").write_text("## Final verdict: **NO-GO**\n")
     r = report.last_full_run(tmp_path, "AAPL", "2026-11-30")
     assert r and r["verdict"] == "NO-GO" and r["file"] == "archive/AAPL-20261201-1110.md"
+
+
+def test_svg_ids_are_unique_per_chart_and_pin_base_runs_to_its_expiry():
+    bars = [list(b) for b in bars_seq([(99, 100)] * 220)]
+    cells = [G(101, "2026-12-02", 900), G(98, "2026-12-18", 500), G(104, "2026-12-18", 400),
+             {"kind": "VEX", "strike": 101, "expiry": "2026-12-02", "value_k": 900}]
+    f = gexmap.features(cells, 100.0, "2026-11-30", 2.0, hold_days=10)
+    a, b = paths.body("AAPL", bars, f, cells, "falling"), paths.body("BRK.B", bars, f, cells, "falling")
+    assert 'id="plot-AAPL"' in a and 'id="plot-BRKB"' in b and "url(#arrBase-AAPL)" in a and 'id="plot"' not in a
+    _, sc = paths.scenarios(f, cells, "falling")
+    assert sc[0]["target"] == 101 and sc[0]["days"] == 2
+
+
+def test_googl_finds_a_goog_full_run(tmp_path):
+    (tmp_path / "GOOG-20261130-1510.md").write_text("## Final verdict: **NO-GO**\n")
+    assert report.last_full_run(tmp_path, "GOOGL", "2026-11-30")["file"] == "GOOG-20261130-1510.md"

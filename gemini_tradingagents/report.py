@@ -83,8 +83,20 @@ def level_changes(cur, prev, week):
 RUN_RE = re.compile(r"^([A-Z0-9.^-]+)-(\d{8})-(\d{4})\.md$")
 
 
+ALIASES = {"GOOGL": ("GOOGL", "GOOG"), "GOOG": ("GOOG", "GOOGL")}
+
+
 def last_full_run(out_dir, sym, session):
-    """The newest full-run report for sym, if not older than GD_REPORT_RUN_DAYS (7) before session."""
+    """The newest full-run report for sym (or its share-class twin, GOOG/GOOGL), if not older than
+    GD_REPORT_RUN_DAYS (7) before session."""
+    for s in ALIASES.get(sym, (sym,)):
+        r = _last_full_run(out_dir, s, session)
+        if r:
+            return r
+    return None
+
+
+def _last_full_run(out_dir, sym, session):
     best = None
     for p in list(Path(out_dir).glob(f"{sym}-*.md")) + list((Path(out_dir) / "archive").glob(f"{sym}-*.md")):
         m = RUN_RE.match(p.name)
@@ -193,7 +205,7 @@ def tab_html(sym, info, prev, week, run, wlines):
                f"{esc(str(st.get('alignment_near')))} · VEX (8-30d) {esc(str(st.get('vex_middle')))}</li>")
     if run:
         out.append(f"<li><b>Last full run {esc(run['date'])}: {esc(run['verdict'])}</b> ({esc(run['file'])})</li>")
-        out += [f"<li>Judge: {esc(r)}</li>" for r in run["reasons"][:3]]
+        out += [f"<li>Judge: {esc(r if len(r) <= 240 else r[:237].rsplit(' ', 1)[0] + '…')}</li>" for r in run["reasons"][:2]]
         if run["risks"]:
             out.append(f"<li>Key risks (analyst): {esc(run['risks'])}</li>")
         if run["wrong_if"]:
