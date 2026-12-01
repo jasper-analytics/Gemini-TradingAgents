@@ -79,8 +79,8 @@ def main(argv=None):
     ap = argparse.ArgumentParser(prog="gemini-tradingagents", description="Three proven trading repos, four Gemini 4 models, one verdict.")
     ap.add_argument("--dry-run", action="store_true", help="show every command, call nothing (no key needed)")
     ap.add_argument("--out", default="reports")
-    cmds = {"audit", "doctor", "models", "score", "shadow-backfill", "watch"}
-    takes_value = {"--out", "--only", "--capital", "--report", "--gex", "--gex-note", "--gex-asof", "--earnings"}
+    cmds = {"audit", "doctor", "models", "score", "shadow-backfill", "template", "watch"}
+    takes_value = {"--out", "--only", "--capital", "--report", "--gex", "--gex-note", "--gex-asof", "--earnings", "--years"}
     first = next((a for i, a in enumerate(argv) if not a.startswith("-") and (i == 0 or argv[i - 1] not in takes_value)), None)
     if first and first not in cmds:
         ap.add_argument("symbol")
@@ -164,7 +164,14 @@ def main(argv=None):
     w.add_argument("symbols", nargs="*", help="only these tickers (default: every ticker with a full run)")
     b = sub.add_parser("shadow-backfill", help="add shadow trades for NO-GO reports made before shadow scoring (no model calls)")
     b.add_argument("files", nargs="*", help="report .md files (default: every report in --out)")
+    t = sub.add_parser("template", help="backtest a playbook template on free daily data (no model calls); now: pit reversal")
+    t.add_argument("symbols", nargs="+")
+    t.add_argument("--years", type=float, default=10)
     args = ap.parse_args(argv)
+    if args.cmd == "template":
+        from .templates import report
+        print(report([s.upper() for s in args.symbols], years=args.years))
+        return 0
     if args.cmd == "watch":
         from .watch import watch
         print(watch(args.out, args.symbols))

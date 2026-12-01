@@ -288,6 +288,26 @@ the floor.
 **Observe mode:** the read is not given to the judge and changes no verdict. Labels become size factors, vetoes or GO
 reasons only after `score` shows they help on your tickers.
 
+### Playbook templates: `template` (free, no model calls)
+
+```
+.venv/bin/gemini-tradingagents template AAPL AMZN GOOG MSFT AMD NVDA META QQQ
+```
+
+Backtests **playbook A, the pit reversal**, on 10 years of free daily bars (`--years N` to change): a flush of 3+ ATR
+from the 20-day high, a failed continuation (a lower low that closes in the upper half of its range), an up close,
+then the first down close that holds above the pit low, while the desk's VIX state is "curl down". Buy at the next
+open; stop on a close below the pit low; target 2R; time stop 20 sessions; 10 bps per side. One block per ticker
+(trades, win rate, average R, profit factor, CAGR, Sharpe, drawdown, buy-and-hold, 3 walk-forward windows, and
+whether a signal is live now) and a pooled line: the pattern is rare, so judge it on the pooled trades (30+). It
+uses only prices and the VIX; the live map adds whether the low really is a -GEX pit and where the next +GEX shelf is.
+Settings: `GD_PIT_FLUSH_ATR` (3), `GD_PIT_TARGET_R` (2), `GD_PIT_MAX_DAYS` (20). Survivorship caveat: the tickers are
+today's winners.
+
+**Latest walk-forward window:** a backtest whose most recent window lost money is marked LATEST WINDOW LOST MONEY,
+and Python blocks a trade that follows that strategy (trailing or target exit), however good its 10-year totals
+look. `GD_NEED_LAST_WINDOW=0` turns this off.
+
 ## Daily routine: `watch` (free), full runs only when it matters
 
 A full run costs about $2, most of it Neon's research, which changes little from day to day. Each real run now saves

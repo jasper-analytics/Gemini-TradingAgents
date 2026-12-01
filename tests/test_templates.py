@@ -1,0 +1,68 @@
+"""Playbook A template (pit reversal) and the latest walk-forward window rule."""
+from datetime import date, timedelta
+
+from gemini_tradingagents import rules, templates
+
+
+def series(closes, rng=1.0):
+    out, d = [], date(2026, 1, 5)
+    prev = closes[0]
+    for c in closes:
+        while d.weekday() >= 5:
+            d += timedelta(days=1)
+        o = prev
+        out.append((d.isoformat(), o, max(o, c) + rng, min(o, c) - rng, c, 1e6))
+        prev = c
+        d += timedelta(days=1)
+    return out
+
+
+def pit_case():
+    calm = [100.0] * 40
+    flush = [97, 93, 89, 86]                     # 14 points under a 101 high, ATR about 2-4
+    fail = [85.5]                                  # lower low, closes in the upper half (low 84.5 at index 44)
+    snap, pull = [88.0], [87.0]                    # up close, then the first down close above the pit
+    rally = [89, 91, 93, 95, 97, 99, 101, 103, 105]
+    closes = calm + flush + fail + snap + pull + rally
+    bars = series(closes)
+    # make the fail day a real lower low closing high in its range, and the pit low clear
+    d, o, h, l, c, v = bars[44]
+    bars[44] = (d, o, 86.0, 83.0, 85.5, v)
+    vix = [18.0] * 41 + [21.0, 25.0, 27.0, 26.0, 25.0, 24.0, 23.0] + [21.0] * 12
+    return bars, {b[0]: vix[i] for i, b in enumerate(bars)}
+
+
+def test_pit_reversal_fires_once_and_wins():
+    bars, vix = pit_case()
+    sig = templates.pit_signals(bars, vix)
+    hits = [i for i, s in enumerate(sig) if s is not None]
+    assert hits == [46] and sig[46] == 83.0
+    r = templates.backtest(bars, vix)
+    assert r["n"] == 1 and r["trades"][0]["exit"] == "target" and r["trades"][0]["r"] > 1.5
+    assert r["win_rate"] == 1.0 and len(r["windows"]) == 3
+
+
+def test_no_signal_without_vix_curl():
+    bars, _ = pit_case()
+    assert all(s is None for s in templates.pit_signals(bars, {b[0]: 18.0 for b in bars}))
+
+
+def test_report_pools_and_survives_a_bad_ticker():
+    bars, vix = pit_case()
+    def bars_fn(s):
+        if s == "BAD":
+            raise ValueError("no data")
+        return bars
+    out = templates.report(["AAA", "BAD"], bars_fn, lambda: [(d, 0, 0, 0, c, 0) for d, c in vix.items()], years=1)
+    assert "AAA: trades 1" in out and "BAD: no test (ValueError" in out and "POOLED: 1 trades" in out and "Under 30" in out
+
+
+def test_latest_window_loss_blocks_the_strategy_it_follows():
+    bt = [{"index": 1, "name": "x", "trades": 60, "wf_profitable": 2, "wf_windows": 3, "profit_factor": 1.6, "sharpe": 0.7,
+           "win_rate": 0.5, "profit_loss_ratio": 1.6, "wf_last_return": -0.10}]
+    gaps, _ = rules.trailing_evidence({"strategy": 1}, bt)
+    assert any("latest walk-forward window" in g for g in gaps)
+    plan = {"decision": "long", "entry": 100, "stop": 95, "target": 112, "strategy": 1}
+    calc = {"reward_risk": 2.4, "stop_in_atr": 1.5, "shares": 10, "position_value": 1000, "risk_amount": 50}
+    v, reasons, _ = rules.check(plan, calc, 100000, backtests=bt)
+    assert v == "NO-GO" and any("latest walk-forward window" in r for r in reasons)

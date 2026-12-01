@@ -87,6 +87,9 @@ Trading laws (checked again in Python after you; a missing field means NO-GO):
   Never pick "trailing" just to get round reward:risk: the strategy must really exit that way. Conversely, when the
   strategy you follow exits on a signal or a trailing stop, use "trailing" and do not reject it for reward:risk against
   a target it does not use (such as a GEX level someone else named).
+- A backtest block marked LATEST WINDOW LOST MONEY is weak evidence however good its 10-year totals look: the most
+  recent regime is against it. Python blocks a trade that follows such a strategy (set `strategy` to the number of the
+  strategy you follow in either exit mode).
 - Each backtest block says whether that strategy's signal is on at the last bar. Base a trade on a strategy whose
   signal is on now and in your direction; if none is, the answer is normally no trade (say what would trigger one).
 - `revisit_if` (on NO-GO and GO SMALLER, else empty): up to 3 conditions that would make a fresh full run worthwhile.

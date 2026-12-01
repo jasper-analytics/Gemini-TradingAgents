@@ -29,6 +29,7 @@ def test_vibe_answer_from_trace_and_metrics(tmp_path, monkeypatch):
     assert "time invested +35.7%" in out and "buy-and-hold over the same period: total return +144.9%" in out
     assert "walk-forward: 2/3 consecutive windows profitable (mean Sharpe 0.71)" in out and "· return -4.0% ·" in out
     assert "Strategy 2: SMA20 pullback  [s2]" in out and "trades 48" in out and "walk-forward: not reported" in out
+    assert "LATEST WINDOW LOST" not in out                    # the last window (+12%) made money
     assert out.rstrip().endswith("ANSWER for r1") and stages.has_metrics(out)
 
 
@@ -258,3 +259,14 @@ def test_long_vibe_writeup_is_withheld_when_engine_numbers_exist(tmp_path, monke
     assert "+889.54%" in full and "total return +80.4%" in full          # kept in full for the -agents.md file
     monkeypatch.setattr(stages, "_vibe_trace_answer", lambda run_id: "DONE s1 s2")
     assert stages._vibe_answer(stdout, time.time(), ("RSI dip",)).endswith("DONE s1 s2")
+
+
+def test_latest_window_loss_is_flagged_and_recorded(tmp_path):
+    run_dir = tmp_path / "runs" / "r2"
+    _art(run_dir / "s1", "0.041,-0.226,0.41,0.501,68,0.456,1.33,9.3,0.25,13.01,-0.385,-12.5,-0.97",
+         {"n_windows": 3, "profitable_windows": 2, "sharpe_mean": 0.38,
+          "windows": [{"return": 0.066, "start": "2016-11-17", "end": "2020-03-23"}, {"return": 0.447},
+                      {"return": -0.031, "start": "2023-07-26", "end": "2026-11-30"}]})
+    blocks, recs = stages._backtests(run_dir, ("Pullback",))
+    assert any("LATEST WINDOW LOST MONEY (-3.1%, 2023-07-26 to 2026-11-30)" in b for b in blocks)
+    assert recs[0]["wf_last_return"] == -0.031

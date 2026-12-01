@@ -41,7 +41,7 @@ def daily_bars(symbol, days=400):
             raise
         LAST_NAME[s] = s[:-4]
         return [(datetime.fromtimestamp(k[0] / 1000, timezone.utc).date().isoformat(), float(k[1]), float(k[2]), float(k[3]), float(k[4]), float(k[5])) for k in raw]
-    rng = "2y" if days > 260 else "1y"
+    rng = "10y" if days > 520 else "2y" if days > 260 else "1y"
     raw = _get(f"https://query1.finance.yahoo.com/v8/finance/chart/{urllib.parse.quote(s)}?range={rng}&interval=1d")
     res = raw["chart"]["result"][0]
     LAST_NAME[s] = res["meta"].get("longName") or res["meta"].get("shortName") or s

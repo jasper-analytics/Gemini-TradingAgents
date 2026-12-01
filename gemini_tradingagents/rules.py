@@ -25,6 +25,8 @@ def mandate():
         "trail_min_window_share": f("GD_TRAIL_MIN_WINDOW_SHARE", 2 / 3),
         "trail_min_profit_factor": f("GD_TRAIL_MIN_PROFIT_FACTOR", 1.3),
         "trail_min_sharpe": f("GD_TRAIL_MIN_SHARPE", 0.5),
+        # the strategy a trade follows must have made money in its most recent walk-forward window (0 turns this off)
+        "need_last_window": f("GD_NEED_LAST_WINDOW", 1),
     }
 
 
@@ -49,6 +51,8 @@ def trailing_evidence(plan, backtests, m=None):
         out.append(f"strategy {n}: profit factor {g('profit_factor') or 0:.2f} < {m['trail_min_profit_factor']}")
     if (g("sharpe") or 0) < m["trail_min_sharpe"]:
         out.append(f"strategy {n}: Sharpe {g('sharpe') or 0:.2f} < {m['trail_min_sharpe']}")
+    if m["need_last_window"] and g("wf_last_return") is not None and g("wf_last_return") < 0:
+        out.append(f"strategy {n}: lost {g('wf_last_return') * 100:+.1f}% in its latest walk-forward window")
     p, b = g("win_rate"), g("profit_loss_ratio")
     if p is None or b is None or p * b - (1 - p) <= 0:
         out.append(f"strategy {n}: expectancy per trade not positive (win rate {p}, win/loss ratio {b})")
@@ -91,6 +95,13 @@ def check(plan, calc, capital, day_pnl_pct=0.0, backtests=None):
         side_ok = (s < e < t) if plan["decision"] == "long" else (t < e < s)
         if not side_ok:
             return "NO-GO", [f"levels do not fit a {plan['decision']}: entry {e}, stop {s}, target {t}"], 0.0
+        try:
+            rec = next((b for b in backtests or [] if b.get("index") == int(float(plan.get("strategy")))), None)
+        except (TypeError, ValueError):
+            rec = None
+        if m["need_last_window"] and rec and rec.get("wf_last_return") is not None and rec["wf_last_return"] < 0:
+            verdict = "NO-GO"
+            reasons.append(f"strategy {rec['index']} lost {rec['wf_last_return'] * 100:+.1f}% in its latest walk-forward window")
         rr = calc.get("reward_risk") or 0
         if rr < m["min_reward_risk"]:
             verdict = "NO-GO"

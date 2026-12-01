@@ -323,6 +323,11 @@ def _backtests(run_dir, names=()):
                 lines.append(f"    window {w.get('window')}: {w.get('start')} to {w.get('end')} · return "
                              f"{'n/a' if r_ is None else f'{r_ * 100:+.1f}%'} · Sharpe {'n/a' if sh is None else f'{sh:.2f}'} · "
                              f"trades {w.get('trades', 'n/a')}")
+            ws = wf.get("windows") or []
+            lr = _f(ws[-1].get("return")) if ws else None
+            if lr is not None and lr < 0:
+                lines.append(f"  LATEST WINDOW LOST MONEY ({lr * 100:+.1f}%, {ws[-1].get('start')} to {ws[-1].get('end')}): the most "
+                             "recent regime is against this strategy")
         else:
             lines.append("  walk-forward: not reported")
         blocks.append("\n".join(lines))
@@ -334,6 +339,7 @@ def _backtests(run_dir, names=()):
                             "sharpe": _f(row.get("sharpe")), "cagr": _f(row.get("annual_return")),
                             "max_drawdown": _f(row.get("max_drawdown")),
                             "wf_profitable": _f(wfd.get("profitable_windows")), "wf_windows": _f(wfd.get("n_windows")),
+                            "wf_last_return": _f(((wfd.get("windows") or [{}])[-1] or {}).get("return")),
                             "bh_sharpe": (eq or {}).get("bh_sharpe"), "bh_max_drawdown": (eq or {}).get("bh_mdd"),
                             "signal_now": sig[0] if sig else None, "signal_since": sig[2] if sig else None})
     return blocks, records
