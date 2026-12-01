@@ -415,24 +415,44 @@ def read(llm, sym, last_close, paths=(), notes=(), as_of=None, dry_run=False, la
     w = window_pct(last_close, atr) / 100
     mx = int(os.environ.get("GD_READER_MAX_TOKENS", "65536"))
 
-    def prompt_for(w_):
-        lo, hi = (f"{last_close * (1 - w_):.2f}", f"{last_close * (1 + w_):.2f}") if last_close else ("any", "any")
-        return READ.format(sym=sym.upper(), last=f"{last_close:g}" if last_close else "n/a", today=date.today().isoformat(), lo=lo, hi=hi)
-    prompt = prompt_for(w)
-    parts, narrowed = [], []
+    def prompt_for(a, b):
+        return READ.format(sym=sym.upper(), last=f"{last_close:g}" if last_close else "n/a", today=date.today().isoformat(),
+                           lo=a, hi=b)
+    lo, hi = (last_close * (1 - w), last_close * (1 + w)) if last_close else (None, None)
+    prompt = prompt_for(f"{lo:.2f}", f"{hi:.2f}") if last_close else prompt_for("any", "any")
+    sys_ = "You copy numbers from options-positioning charts exactly."
+    parts, split_notes = [], []
     for n, img in enumerate(images, 1):
         try:
-            raw = parse_json(llm.ask("GEX/VEX reader", model, "You copy numbers from options-positioning charts exactly.", prompt,
-                                     schema=SCHEMA, images=[img], max_output_tokens=mx))
-            if "map" not in raw and "cells" not in raw and not raw.get("dry_run") and last_close and w > 0.031:
-                # a cut-off answer (too many cells for the output limit): read a narrower band of strikes once
+            raw = parse_json(llm.ask("GEX/VEX reader", model, sys_, prompt, schema=SCHEMA, images=[img], max_output_tokens=mx))
+            if "map" not in raw and "cells" not in raw and not raw.get("dry_run") and last_close:
+                # a cut-off answer: a dense grid (QQQ: 1-point strikes, ~20 expiries) has too many cells for one answer.
+                # Read the same window again in bands of strikes, in parallel, and join them.
                 stage["raw"].append(raw)
-                w2 = max(0.03, round(w * 0.6, 3))
-                raw = parse_json(llm.ask("GEX/VEX reader (narrower)", model, "You copy numbers from options-positioning charts exactly.",
-                                         prompt_for(w2), schema=SCHEMA, images=[img], max_output_tokens=mx))
-                if "map" in raw or "cells" in raw:
-                    narrowed.append(n)
-                    w, prompt = w2, prompt_for(w2)
+                k = max(2, int(os.environ.get("GD_READER_BANDS", "3")))
+                edges = [lo + (hi - lo) * i / k for i in range(k + 1)]
+                bands = [(f"{edges[i]:.2f}", f"{edges[i + 1]:.2f}") for i in range(k)]
+                from concurrent.futures import ThreadPoolExecutor
+                with ThreadPoolExecutor(max_workers=k) as ex:
+                    outs = list(ex.map(lambda ab: parse_json(llm.ask(f"GEX/VEX reader (strikes {ab[0]}-{ab[1]})", model, sys_,
+                                                                     prompt_for(*ab), schema=SCHEMA, images=[img],
+                                                                     max_output_tokens=mx)), bands))
+                ok = [(b, o) for b, o in zip(bands, outs) if "map" in o or "cells" in o]
+                missing = [f"{a}-{b}" for (a, b), o in zip(bands, outs) if not ("map" in o or "cells" in o)]
+                if ok:
+                    raw = dict(ok[0][1])
+                    seen, cells_ = set(), []
+                    for _, o in ok:          # a strike on a band edge can be copied twice
+                        for c in o.get("cells") or []:
+                            key = (c.get("kind"), str(c.get("expiry")), str(c.get("strike")))
+                            if key not in seen:
+                                seen.add(key)
+                                cells_.append(c)
+                    raw["cells"] = cells_
+                    split_notes.append(f"image {n}: too many cells for one answer, read in {k} strike bands"
+                                       + (f"; NOT READ: strikes {', '.join(missing)}" if missing else ""))
+                    if missing:
+                        raw["read_confidence"] = "low"
         except Exception as e:
             return None, {**stage, "status": f"failed on image {n}: not used", "stderr": str(e)[:600]}
         if not raw.get("dry_run") and not raw.get("cells") and not any(
@@ -456,9 +476,8 @@ def read(llm, sym, last_close, paths=(), notes=(), as_of=None, dry_run=False, la
     merged = _merge(parts) if parts else {"maps": [], "cells": [], "gamma_regime": "unclear", "read_confidence": "high"}
     merged["user_notes"] = ntext or None
     merged["window_pct"] = w * 100
-    if narrowed:
-        merged.setdefault("warnings_pre", []).append(
-            f"image(s) {', '.join(map(str, narrowed))}: the first answer was cut off, so strikes within ±{w * 100:g}% of spot were read")
+    if split_notes:
+        merged.setdefault("warnings_pre", []).extend(split_notes)
     merged["images"] = len(images)
     r = check(merged, sym, last_close, as_of, mtimes, last_bar_date=last_bar_date)
     r["model"], r["files"], r["last_close"] = model, files, last_close

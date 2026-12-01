@@ -303,7 +303,7 @@ state for the ticker, it takes the new levels, so the next `watch` checks today'
 Settings: `GD_NODE_GROWTH` (0.30), `GD_NODE_SIG` (0.33).
 The reader copies strikes within the active zone plus 20% (between 5% and 10% of spot; `GD_GEX_WINDOW_PCT` overrides),
 so dense index grids (SPX, QQQ) stay fast and within the output limit. Gemini calls wait up to `GD_HTTP_TIMEOUT`
-(600) seconds. A failed read prints the error. The reader may answer with up to `GD_READER_MAX_TOKENS` (65536) tokens; an answer cut off at that limit is never cached and is read once more on a narrower band of strikes (60% of the window, at least ±3%), with a warning.
+(600) seconds. A failed read prints the error. The reader may answer with up to `GD_READER_MAX_TOKENS` (65536) tokens; an answer cut off at that limit is never cached, and the same window is read again in `GD_READER_BANDS` (3) strike bands in parallel and joined (dense grids such as QQQ), with a warning that names any band that could not be read.
 
 ### Playbook templates: `template` (free, no model calls)
 

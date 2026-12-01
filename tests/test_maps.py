@@ -95,22 +95,29 @@ def test_failed_read_shows_the_error(tmp_path, monkeypatch):
     assert "map not read (failed on image 1" in out and "error: timed out" in out and "GD_GEX_WINDOW_PCT=5" in out
 
 
-def test_cut_off_answer_is_reread_on_a_narrower_band(tmp_path, monkeypatch):
+def test_cut_off_answer_is_reread_in_strike_bands(tmp_path, monkeypatch):
     import json as _j
     monkeypatch.delenv("GD_GEX_WINDOW_PCT", raising=False)
+    monkeypatch.delenv("GD_READER_BANDS", raising=False)
     img = tmp_path / "qqq-gex.png"
     img.write_bytes(b"\x89PNG fake")
     asked = []
 
     class L:
         def ask(self, role, model, system, prompt, json_mode=False, schema=None, images=None, max_output_tokens=None):
-            asked.append((role, prompt, max_output_tokens))
+            asked.append((role, max_output_tokens))
             if role == "GEX/VEX reader":
                 return '{"map": {"kind": "GEX"}, "cells": [{"strike": 600, "expiry": "2026-12-18", "val'   # cut off
+            if role.endswith("(strikes 588.60-611.40)"):
+                return "{broken"                                                                    # one band fails
             return _j.dumps({"maps": [{"kind": "GEX", "ticker": "QQQ", "as_of": None}], "cells": [
+                {"kind": "GEX", "strike": 600, "expiry": "2026-12-18", "value_k": 500},
                 {"kind": "GEX", "strike": 600, "expiry": "2026-12-18", "value_k": 500}], "gamma_regime": "positive",
                 "read_confidence": "high"})
     r, stage = options_map.read(L(), "QQQ", 600.0, [str(img)], as_of="2026-11-30 16:00 ET", last_bar_date="2026-11-30", atr=9.0)
-    assert [a[0] for a in asked] == ["GEX/VEX reader", "GEX/VEX reader (narrower)"] and asked[0][2] == 65536
-    assert "565.80" in asked[0][1] and "579.60" in asked[1][1]            # 5.7% band, then 3.4%
-    assert r["cells"] and any("first answer was cut off" in w for w in r["warnings"])
+    roles = [a[0] for a in asked]
+    assert roles[0] == "GEX/VEX reader" and len(roles) == 4 and asked[0][1] == 65536
+    assert sorted(roles[1:]) == sorted(["GEX/VEX reader (strikes 565.80-588.60)", "GEX/VEX reader (strikes 588.60-611.40)",
+                                        "GEX/VEX reader (strikes 611.40-634.20)"])
+    assert len(r["cells"]) == 1                                   # duplicates across bands dropped
+    assert any("read in 3 strike bands; NOT READ: strikes 588.60-611.40" in w for w in r["warnings"])

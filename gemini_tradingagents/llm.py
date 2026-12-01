@@ -107,10 +107,10 @@ class Gemini:
                 raise GeminiError(billing_hint(model, msg) or f"Gemini API error {e.code} for {model} ({role}): {msg[:200]}")
         cand = (data.get("candidates") or [{}])[0]
         text = "".join(p.get("text", "") for p in cand.get("content", {}).get("parts", []))
-        self.last_finish = cand.get("finishReason")
+        finish = self.last_finish = cand.get("finishReason")
         um = data.get("usageMetadata", {})
         self.usage.add(role, model, um.get("promptTokenCount", 0), um.get("candidatesTokenCount", 0) + um.get("thoughtsTokenCount", 0), time.time() - t0)
-        if self.use_cache and self.last_finish != "MAX_TOKENS":   # never cache an answer cut off at the limit
+        if self.use_cache and finish != "MAX_TOKENS":   # never cache an answer cut off at the limit
             CACHE_DIR.mkdir(exist_ok=True)
             cpath.write_text(json.dumps({"model": model, "text": text}), encoding="utf-8")
         return text
