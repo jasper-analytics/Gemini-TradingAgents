@@ -122,7 +122,10 @@ def run_map(llm, sym, paths, as_of=None, out_dir="reports", bars=None, vix_close
     m = data.metrics(bars)
     gmap, stage = options_map.read(llm, sym, m.get("last_close"), paths, (), as_of, last_bar_date=m.get("date"), atr=m.get("atr14"))
     if not gmap:
-        return f"{sym}: map not read ({(stage or {}).get('status', 'no images')})"
+        err = (stage or {}).get("stderr") or ""
+        return (f"{sym}: map not read ({(stage or {}).get('status', 'no images')})" + (f"\n  error: {err[:400]}" if err else "")
+                + ("\n  (a timeout or a cut-off answer usually means too many cells: try GD_GEX_WINDOW_PCT=5 or a "
+                   "screenshot with fewer expiries)" if err else ""))
     if vix_closes is None:
         try:
             vix_closes = [b[4] for b in finished_bars(data.VIX, list(data.vix_bars()))[0]]

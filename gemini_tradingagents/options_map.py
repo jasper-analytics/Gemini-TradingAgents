@@ -252,7 +252,7 @@ def check(read, sym, last_close, as_of_flag=None, mtimes=(), now=None, last_bar_
             warn.append(f"map is for {tk}, you are trading {sym.upper()}: levels may need scaling (e.g. SPX is ~10x SPY)")
     # 3. Grid maps: Python computes the levels; the starred cell must be the largest cell copied
     computed = derive(r.get("cells") or [], last_close) if last_close else {}
-    w = float(os.environ.get("GD_GEX_WINDOW_PCT", "10")) / 100
+    w = float(r.get("window_pct") or os.environ.get("GD_GEX_WINDOW_PCT") or 10) / 100
     for m in maps:
         k, star = m.get("kind"), m.get("starred") or {}
         sk = _num(star.get("strike"))
@@ -390,6 +390,20 @@ def _merge(parts):
     return out
 
 
+def window_pct(last_close, atr):
+    """How far from spot the reader copies strikes, in %. GD_GEX_WINDOW_PCT if set; else the active zone
+    (ATR x sqrt(GD_HOLD_DAYS)) plus 20%, kept between 5% and 10%. Fewer cells: faster, cheaper reads that fit the
+    output limit on index maps with dense strikes."""
+    env = os.environ.get("GD_GEX_WINDOW_PCT")
+    if env:
+        return float(env)
+    if not last_close or not atr or atr != atr:
+        return 10.0
+    import math
+    hold = float(os.environ.get("GD_HOLD_DAYS") or 10)
+    return round(max(5.0, min(10.0, 120 * atr * math.sqrt(hold) / last_close)), 1)
+
+
 def read(llm, sym, last_close, paths=(), notes=(), as_of=None, dry_run=False, last_bar_date=None, atr=None):
     """Returns (checked read dict or None, stage dict for the report). One reader call per image; notes need no call."""
     images, ntext, files, mtimes = load(paths, notes)
@@ -398,7 +412,7 @@ def read(llm, sym, last_close, paths=(), notes=(), as_of=None, dry_run=False, la
     model = model_for("reader")
     stage = {"stage": "GEX/VEX heatmap (your input)", "model": model, "command": "files: " + (", ".join(files) or "notes only"),
              "output": "", "stderr": "", "raw": []}
-    w = float(os.environ.get("GD_GEX_WINDOW_PCT", "10")) / 100
+    w = window_pct(last_close, atr) / 100
     lo, hi = (f"{last_close * (1 - w):.2f}", f"{last_close * (1 + w):.2f}") if last_close else ("any", "any")
     prompt = READ.format(sym=sym.upper(), last=f"{last_close:g}" if last_close else "n/a", today=date.today().isoformat(), lo=lo, hi=hi)
     parts = []
@@ -429,6 +443,7 @@ def read(llm, sym, last_close, paths=(), notes=(), as_of=None, dry_run=False, la
         parts.append(raw)
     merged = _merge(parts) if parts else {"maps": [], "cells": [], "gamma_regime": "unclear", "read_confidence": "high"}
     merged["user_notes"] = ntext or None
+    merged["window_pct"] = w * 100
     merged["images"] = len(images)
     r = check(merged, sym, last_close, as_of, mtimes, last_bar_date=last_bar_date)
     r["model"], r["files"], r["last_close"] = model, files, last_close

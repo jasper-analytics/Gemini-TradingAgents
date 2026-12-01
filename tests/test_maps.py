@@ -70,3 +70,26 @@ def test_cash_index_symbols_map_to_yahoo(monkeypatch):
     monkeypatch.setattr(data, "_get", fake_get)
     data.daily_bars("spx")
     assert "%5EGSPC" in seen[0]
+
+
+def test_reader_window_follows_the_active_zone(monkeypatch):
+    monkeypatch.delenv("GD_GEX_WINDOW_PCT", raising=False)
+    assert options_map.window_pct(7344.73, 146.4) == 7.6          # SPX: 120 x 146.4 x sqrt(10) / 7344.73
+    assert options_map.window_pct(600.0, 6.0) == 5.0              # floor 5%
+    assert options_map.window_pct(100.0, 9.0) == 10.0             # cap 10%
+    assert options_map.window_pct(100.0, None) == 10.0
+    monkeypatch.setenv("GD_GEX_WINDOW_PCT", "6")
+    assert options_map.window_pct(7344.73, 146.4) == 6.0
+
+
+def test_configuration_text_with_nothing_below():
+    f = gexmap.features([{"kind": "GEX", "strike": 104, "expiry": "2026-12-18", "value_k": -800}], 100.0, "2026-12-01", 2.0, hold_days=10)
+    line = next(l for l in gexmap.text(f).splitlines() if l.startswith("Configuration"))
+    assert line.endswith("none below / -GEX above (nearest significant: above 104)")
+
+
+def test_failed_read_shows_the_error(tmp_path, monkeypatch):
+    from tests.test_phase1d import bars_seq
+    monkeypatch.setattr(options_map, "read", lambda *a, **k: (None, {"status": "failed on image 1: not used", "stderr": "timed out"}))
+    out = maps.run_map(None, "QQQ", ["a.webp"], out_dir=tmp_path, bars=bars_seq([(99, 100)] * 40), vix_closes=[])
+    assert "map not read (failed on image 1" in out and "error: timed out" in out and "GD_GEX_WINDOW_PCT=5" in out

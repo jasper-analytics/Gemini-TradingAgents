@@ -183,8 +183,9 @@ def text(f):
              f"King: {k['strike']:g} ({k['sign']}GEX, {k['value_k']:,.0f}K, largest in expiry {k['expiry']}), "
              f"{k['distance_atr']:+.1f} ATR from spot" + ("" if k["in_zone"] else " - DORMANT (outside the active zone)"),
              f"Configuration around spot (GEX <=30d): {f['configuration']['label']}"
-             + (f" (nearest significant: below {f['configuration']['below']['strike']:g}" if f['configuration']['below'] else " (")
-             + (f", above {f['configuration']['above']['strike']:g})" if f['configuration']['above'] else ")"),
+             + ((" (nearest significant: " + ", ".join(
+                 f"{side} {f['configuration'][side]['strike']:g}" for side in ("below", "above") if f['configuration'][side]) + ")")
+                if (f['configuration']['below'] or f['configuration']['above']) else ""),
              f"Floor (largest +GEX below, in zone): {'none' if f['floor'] is None else format(f['floor'], 'g')} · "
              f"ceiling (largest +GEX above): {'none' if f['ceiling'] is None else format(f['ceiling'], 'g')}",
              f"Alignment near spot (+/-1 ATR): near-term {f['alignment']['near']['label']}; back (31-90d) {f['alignment']['back']['label']}"]

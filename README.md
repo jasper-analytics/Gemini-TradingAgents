@@ -301,6 +301,9 @@ nodes that are **GROWING** 30%+ (real positioning), **SHRINKING** 30%+ (closed o
 ATR), **NEW**, **faded** or **FLIPPED**, the VEX change at them, and floor, ceiling and King moves. If `watch` has a
 state for the ticker, it takes the new levels, so the next `watch` checks today's floor, pit and polarity levels.
 Settings: `GD_NODE_GROWTH` (0.30), `GD_NODE_SIG` (0.33).
+The reader copies strikes within the active zone plus 20% (between 5% and 10% of spot; `GD_GEX_WINDOW_PCT` overrides),
+so dense index grids (SPX, QQQ) stay fast and within the output limit. Gemini calls wait up to `GD_HTTP_TIMEOUT`
+(600) seconds. A failed read prints the error.
 
 ### Playbook templates: `template` (free, no model calls)
 

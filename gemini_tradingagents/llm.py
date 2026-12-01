@@ -95,7 +95,7 @@ class Gemini:
         t0 = time.time()
         for attempt in range(4):
             try:
-                with urllib.request.urlopen(req, timeout=300) as r:
+                with urllib.request.urlopen(req, timeout=float(os.environ.get("GD_HTTP_TIMEOUT") or 600)) as r:
                     data = json.loads(r.read())
                 break
             except urllib.error.HTTPError as e:
