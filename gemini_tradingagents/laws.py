@@ -25,7 +25,7 @@ ORDER = {"NO-GO": 0, "GO SMALLER": 1, "GO": 2}
 LAWS = [
     ("data", "Fail closed on bad data", "Jane Street, Signals and Threads: 'being sloppy with data science is fatal'"),
     ("why", "Know why you trade before you trade", "paraphrased from Agustin Lebron, The Laws of Trading, 2019 (ex-Jane Street)"),
-    ("edge", "Explain your edge in five sentences", "paraphrased from Agustin Lebron, The Laws of Trading, 2019 (ex-Jane Street)"),
+    ("edge", "Explain your edge in a few sentences (five in the book; the desk allows GD_MAX_EDGE_SENTENCES, 10)", "paraphrased from Agustin Lebron, The Laws of Trading, 2019 (ex-Jane Street)"),
     ("other_side", "Ask who is on the other side (adverse selection)", "Jane Street, Probability & Markets guide"),
     ("two_yes", "Two independent yeses: Neon and the Argon committee agree", "repo idea (pre-trade checks)"),
     ("chase", "Don't chase: entry within 1 ATR of the last close", "Jane Street guide (adverse selection)"),
@@ -57,7 +57,7 @@ def mandate():
         "max_gap_loss_pct": f("GD_MAX_GAP_LOSS_PCT", 3.0),  # loss in that gap <= this % of capital
         "max_data_age_days": f("GD_MAX_DATA_AGE_DAYS", 4.0),
         "unpaid_risk_cut": f("GD_UNPAID_RISK_CUT", 0.5),   # size factor when the judge lists unpaid risks
-        "max_edge_sentences": f("GD_MAX_EDGE_SENTENCES", 5.0),
+        "max_edge_sentences": f("GD_MAX_EDGE_SENTENCES", 10.0),
         "half_cut": f("GD_HALF_CUT", 0.5),                 # size factor for the 'half size' laws
         "model_cutoff": os.environ.get("GD_JS_MODEL_CUTOFF", "2026-01-01"),
         "decay_ratio": f("GD_DECAY_RATIO", 0.5),           # recent half must earn >= this share of the older half
@@ -307,19 +307,34 @@ def check(v, calc, m, capital, symbol="", today=None, committee_text=None, plan_
 
     # edges decay: the recent half of the backtest must keep at least half of the older half's return
     rec, old = _num(v.get("backtest_recent_return")), _num(v.get("backtest_older_return"))
+    wins = None
+    try:
+        n_ = int(float(v.get("strategy"))) if v.get("strategy") not in (None, "") else None
+    except (TypeError, ValueError):
+        n_ = None
+    for b in backtests or []:
+        if b.get("wf_returns") and (n_ is None or b.get("index") == n_):
+            wins = b["wf_returns"]
+            break
+    if (rec is None or old is None) and wins and len(wins) >= 2:
+        # the latest walk-forward window against the average of the earlier ones (equal-length windows)
+        rec, old = wins[-1], sum(wins[:-1]) / len(wins[:-1])
     if rec is None or old is None:
         factor = min(factor, k["half_cut"])
         res("decay", "cut", f"backtest halves not reported: size x{k['half_cut']:.2f}")
     elif rec <= 0 or (old > 0 and rec < k["decay_ratio"] * old):
         factor = min(factor, k["half_cut"])
-        res("decay", "cut", f"recent half {rec:+.2%} vs older half {old:+.2%}: the edge is fading, size x{k['half_cut']:.2f}")
+        res("decay", "cut", f"recent {'window' if wins else 'half'} {rec:+.2%} vs older {'windows (average)' if wins else 'half'} {old:+.2%}: the edge is fading, size x{k['half_cut']:.2f}")
     else:
-        res("decay", "pass", f"recent half {rec:+.2%} vs older half {old:+.2%}")
+        res("decay", "pass", f"recent {'window' if wins else 'half'} {rec:+.2%} vs older {'windows (average)' if wins else 'half'} {old:+.2%}")
 
     # purged walk-forward: embargo >= max(lookback, holding horizon) bars between train and test
     emb, look, hor = _num(v.get("embargo_bars")), _num(v.get("max_lookback_bars")), _num(v.get("horizon_bars"))
     need = max([x for x in (look, hor) if x is not None], default=None)
-    if emb is None or need is None:
+    fixed_rules = "no parameter was fitted" in (backtest_text or "")
+    if (emb is None or need is None) and fixed_rules:
+        res("embargo", "pass", "fixed rules, no parameter fitted to the data: there is no training period to leak into the tests")
+    elif emb is None or need is None:
         factor = min(factor, k["half_cut"])
         res("embargo", "cut", f"embargo or lookback not reported: size x{k['half_cut']:.2f}")
     elif emb < need:

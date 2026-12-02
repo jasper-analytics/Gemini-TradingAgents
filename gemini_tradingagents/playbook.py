@@ -231,6 +231,11 @@ def read(f, vol, cand, bars=None, atr=None):
         if tag == "B shelf drift" and fl is not None and f["spot"] - fl > 0.5 * atr:
             _w(out, "not_at_shelf", f"price is {(f['spot'] - fl) / atr:.1f} ATR above the floor {fl:g}: the B entry is a tap of the floor, not here")
     min_rr = float(os.environ.get("GD_MIN_REWARD_RISK") or 1.5)
+    st_ = cand.get("stop")
+    for p in f.get("air_pockets") or []:
+        if st_ is not None and p["from"] <= float(st_) <= p["to"]:
+            _w(out, "stop_in_air_pocket", f"stop {float(st_):g} sits inside the air pocket {p['from']:g}-{p['to']:g}: price moves fast "
+               "there, so the stop may fill well past its level (put it beyond the pocket or size smaller)")
     # reward to the next exhaustion area
     nxt = _next_node(f, entry or f["spot"], side)
     out["next_node"] = nxt

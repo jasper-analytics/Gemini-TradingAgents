@@ -27,6 +27,10 @@ def mandate():
         "trail_min_sharpe": f("GD_TRAIL_MIN_SHARPE", 0.5),
         # the strategy a trade follows must have made money in its most recent walk-forward window (0 turns this off)
         "need_last_window": f("GD_NEED_LAST_WINDOW", 1),
+        # its signal must be fresh: at most this many bars old, or the entry within GD_STALE_ENTRY_ATR of the signal
+        # bar's close (0 turns this off)
+        "max_signal_age": f("GD_MAX_SIGNAL_AGE", 3),
+        "stale_entry_atr": f("GD_STALE_ENTRY_ATR", 0.5),
     }
 
 
@@ -128,3 +132,29 @@ def combine(rule_verdict, model_verdict):
     """The stricter verdict wins."""
     a, b = ORDER.get(rule_verdict, 0), ORDER.get(model_verdict, 0)
     return rule_verdict if a <= b else model_verdict
+
+
+def signal_age(plan, backtests, bars, atr):
+    """A trade that follows a backtested strategy must catch its signal near the start: the backtest's edge comes
+    from entries at the signal, not weeks into it. Returns None when fine, else the reason for NO-GO."""
+    m = mandate()
+    if not m["max_signal_age"] or plan.get("decision") not in ("long", "short"):
+        return None
+    try:
+        n = int(float(plan.get("strategy")))
+    except (TypeError, ValueError):
+        return None
+    rec = next((b for b in backtests or [] if b.get("index") == n), None)
+    if not rec or rec.get("signal_bars") is None or rec.get("signal_now") != plan.get("decision"):
+        return None
+    age = int(rec["signal_bars"])
+    if age <= m["max_signal_age"]:
+        return None
+    since = rec.get("signal_since")
+    sig_close = next((b[4] for b in bars or [] if b[0] == since), None)
+    entry = plan.get("entry")
+    if sig_close is not None and entry is not None and atr and abs(float(entry) - sig_close) <= m["stale_entry_atr"] * atr:
+        return None
+    where = f"; entry {float(entry):.2f} vs {sig_close:.2f} at the signal" if sig_close is not None and entry is not None else ""
+    return (f"strategy {n}'s signal is {age} bars old (since {since}{where}): its backtest edge is for entries at the "
+            f"signal, so wait for a fresh one (at most {m['max_signal_age']:g} bars, or within {m['stale_entry_atr']:g} ATR of the signal close)")

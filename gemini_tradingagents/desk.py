@@ -171,6 +171,9 @@ def run(llm, sym, out_dir, capital=10_000, dry_run=False, only=None, deep=False,
     calc = sizing(verdict, m, capital)
     backtests = vibe.get("backtests") or []
     rv, rreasons, factor = rules.check(verdict, calc, capital, backtests=backtests)
+    stale = rules.signal_age(verdict, backtests, bars, m.get("atr14"))
+    if stale:
+        rv, rreasons = "NO-GO", rreasons + [stale]
     if calc and factor < 1:
         for k in ("quantity", "position_usd", "position_pct_capital"):
             calc[k] *= factor

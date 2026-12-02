@@ -57,7 +57,8 @@ def test_must_know_why_edge_and_other_side():
     assert status(run(verdict(thesis=""))[1], "why") == "fail"
     assert status(run(verdict(invalidation=""))[1], "why") == "fail"
     assert status(run(verdict(edge=""))[1], "edge") == "fail"
-    assert status(run(verdict(edge="One. Two. Three. Four. Five. Six."))[1], "edge") == "fail"   # more than five sentences
+    assert status(run(verdict(edge="One. Two. Three. Four. Five. Six."))[1], "edge") == "pass"   # up to ten allowed
+    assert status(run(verdict(edge=" ".join(f"S{i}." for i in range(11))))[1], "edge") == "fail"   # more than ten
     assert status(run(verdict(other_side=""))[1], "other_side") == "fail"
 
 

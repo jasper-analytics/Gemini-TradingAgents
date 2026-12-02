@@ -88,3 +88,44 @@ def test_svg_ids_are_unique_per_chart_and_pin_base_runs_to_its_expiry():
 def test_googl_finds_a_goog_full_run(tmp_path):
     (tmp_path / "GOOG-20261130-1510.md").write_text("## Final verdict: **NO-GO**\n")
     assert report.last_full_run(tmp_path, "GOOGL", "2026-11-30")["file"] == "GOOG-20261130-1510.md"
+
+
+def test_stale_signal_blocks_unless_entry_is_near_the_signal_close():
+    from gemini_tradingagents import rules
+    bars = [("2026-11-05", 0, 0, 0, 330.0, 0), ("2026-12-01", 0, 0, 0, 351.19, 0)]
+    bt = [{"index": 2, "signal_now": "long", "signal_since": "2026-11-05", "signal_bars": 17}]
+    plan = {"decision": "long", "strategy": 2, "entry": 351.19}
+    why = rules.signal_age(plan, bt, bars, 7.98)
+    assert why and "17 bars old" in why and "wait for a fresh one" in why
+    assert rules.signal_age({**plan, "entry": 333.0}, bt, bars, 7.98) is None          # within 0.5 ATR of 330
+    assert rules.signal_age(plan, [{**bt[0], "signal_bars": 2}], bars, 7.98) is None   # fresh
+    assert rules.signal_age({**plan, "strategy": None}, bt, bars, 7.98) is None
+
+
+def test_decay_from_walk_forward_windows_and_embargo_for_fixed_rules():
+    from gemini_tradingagents import desk, laws
+    from tests.test_laws import M, COMMITTEE, TODAY, verdict, status, detail
+    v = verdict(strategy=2, backtest_recent_return=None, backtest_older_return=None, embargo_bars=None,
+                max_lookback_bars=None, horizon_bars=None)
+    fixed = "BACKTEST RESULTS. The rules are fixed: no parameter was fitted to this data. out of sample ends 2026-10-30."
+    def go(bt):
+        calc = desk.sizing(v, M, 10_000)
+        return laws.check(v, calc, M, 10_000, "TEST", today=TODAY, committee_text=COMMITTEE, plan_direction="long",
+                          backtest_text=fixed, backtests=bt)
+    _, res, _, _ = go([{"index": 2, "wf_returns": [0.041, 0.187, 0.28]}])
+    assert status(res, "decay") == "pass" and "recent window +28.00% vs older windows (average) +11.40%" in detail(res, "decay")
+    assert status(res, "embargo") == "pass" and "fixed rules" in detail(res, "embargo")
+    _, res, _, _ = go([{"index": 2, "wf_returns": [0.20, 0.30, 0.05]}])
+    assert status(res, "decay") == "cut"
+
+
+def test_stop_inside_an_air_pocket_is_warned():
+    cells = [G(350, "2026-12-18", 900), G(345, "2026-12-18", 500), G(330, "2026-12-18", 400), G(340, "2026-12-18", 450),
+             {"kind": "VEX", "strike": 350, "expiry": "2026-12-18", "value_k": 500}]
+    for k in (332.5, 335, 337.5):
+        cells.append(G(k, "2026-12-18", 1))
+    f = gexmap.features(cells, 351.19, "2026-12-01", 7.98, hold_days=10)
+    assert any(p["from"] <= 335.23 <= p["to"] for p in f["air_pockets"])
+    r = playbook.read(f, {"vix": {"state": "falling"}}, {"source": "judge", "side": "long", "entry": 351.19, "stop": 335.23,
+                                                       "strategy_name": "Uptrend Pullback"})
+    assert "stop_in_air_pocket" in r["warning_codes"]

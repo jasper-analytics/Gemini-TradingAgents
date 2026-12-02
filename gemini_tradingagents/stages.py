@@ -341,7 +341,9 @@ def _backtests(run_dir, names=()):
                             "wf_profitable": _f(wfd.get("profitable_windows")), "wf_windows": _f(wfd.get("n_windows")),
                             "wf_last_return": _f(((wfd.get("windows") or [{}])[-1] or {}).get("return")),
                             "bh_sharpe": (eq or {}).get("bh_sharpe"), "bh_max_drawdown": (eq or {}).get("bh_mdd"),
-                            "signal_now": sig[0] if sig else None, "signal_since": sig[2] if sig else None})
+                            "signal_now": sig[0] if sig else None, "signal_since": sig[2] if sig else None,
+                            "signal_bars": sig[3] if sig else None,
+                            "wf_returns": [_f(w.get("return")) for w in (wfd.get("windows") or []) if _f(w.get("return")) is not None]})
     return blocks, records
 
 

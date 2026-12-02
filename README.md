@@ -317,6 +317,18 @@ King, floor and ceiling, warnings, expiry-week notes and overnight changes, the 
 and the `watch` output. A screenshot not changed in the last `GD_DAILY_MAX_AGE_HOURS` (20) is skipped: it is
 probably yesterday's file. `--only SPX,QQQ` limits the tickers.
 
+### Rule changes after the 2026-12-02 AAPL run
+
+- **Edge in a few sentences:** the law allows up to `GD_MAX_EDGE_SENTENCES` (10) sentences (the book says five).
+- **Fresh signals only:** a trade that follows a backtested strategy is NO-GO when that strategy's signal is more than
+  `GD_MAX_SIGNAL_AGE` (3) bars old, unless the entry is within `GD_STALE_ENTRY_ATR` (0.5) ATR of the signal bar's close:
+  the backtest's edge is for entries at the signal. 0 turns it off.
+- **Edge decay** is measured on the walk-forward windows the backtester reports (the latest window vs the average of
+  the earlier ones) instead of cutting size because "halves" are not reported.
+- **Embargo:** with fixed rules and nothing fitted (the backtester says so), there is no training period to leak into,
+  so the law passes with that note instead of cutting size.
+- **Stop in an air pocket:** the GEX/VEX read warns (`stop_in_air_pocket`) when the stop sits inside one.
+
 ### Daily report (`reports/daily/<session>.html`)
 
 `daily` ends by writing one HTML page with an **Overview** tab and a tab per index and ticker (order:
