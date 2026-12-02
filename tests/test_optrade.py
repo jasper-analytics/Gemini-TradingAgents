@@ -116,4 +116,17 @@ def test_pin_expiring_within_days_is_ignored_and_chain_status_shown():
     assert r["verdict"] == "PROPOSE" and "pin 352.5 ignored" in r["checks"][1]["detail"]
     lasting = {**f, "pin_zones": [{"strike": 352.5, "expiry": "2026-12-18", "distance_atr": 0.1}]}
     r = optrade.translate(PLAN, fake_chain(), today=TODAY, room=3000, f=lasting, atr=7.0)
-    assert r["verdict"] == "SKIP" and "chain: " in optrade.text(r) and "expiries read" in optrade.text(r)
+    assert r["verdict"] == "SKIP" and "chain: " in optrade.text(r) and "expiries read" in optrade.text(r) and "spot 352.00" in optrade.text(r)
+
+
+def test_monthly_preferred_and_unreported_oi():
+    ex = ["2027-01-04", "2027-01-05", "2027-01-08", "2027-01-15"]                 # XSP-style dailies + the monthly
+    assert optrade.pick_expiry(ex, TODAY, 10)[0] == "2027-01-15"
+    assert optrade.pick_expiry(["2027-01-04", "2027-03-19"], TODAY, 10)[0] == "2027-01-04"   # monthly too far: nearest
+    plan = {"symbol": "SPX", "side": "long", "entry": 7400.0, "stop": 7388.0, "hold_days": 5}
+    r = optrade.translate(plan, fake_chain(spot=740.0, iv=0.15, oi=0, expiries=("2027-01-04", "2027-01-15")),
+                          today=TODAY, room=3000, f=None, atr=None)
+    assert r["verdict"] == "PROPOSE" and r["contract"]["expiry"] == "2027-01-15", r["reasons"]
+    assert "OI not reported" in r["checks"][-2]["detail"] or "OI not reported" in optrade.text(r)
+    r = optrade.translate(plan, fake_chain(spot=740.0, iv=0.15, oi=0, spread=3.0), today=TODAY, room=3000)
+    assert r["verdict"] == "SKIP" and "fails liquidity" in r["reasons"][0] and "%" in r["reasons"][0]

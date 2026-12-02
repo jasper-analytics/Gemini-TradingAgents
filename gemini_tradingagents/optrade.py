@@ -108,7 +108,9 @@ for ys in cands:
         except Exception:
             h = t.history(period="5d")
             spot = float(h["Close"].iloc[-1]) if len(h) else None
-        keep = [e for e in exps if lo <= (dt.date.fromisoformat(e) - today).days <= hi][:6]
+        ok = [e for e in exps if lo <= (dt.date.fromisoformat(e) - today).days <= hi]
+        monthly = [e for e in ok if dt.date.fromisoformat(e).weekday() == 4 and 15 <= dt.date.fromisoformat(e).day <= 21]
+        keep = sorted(set(ok[:3] + monthly[:3]))
         chains = {}
         for e in keep:
             oc = t.option_chain(e)
@@ -187,6 +189,12 @@ def _cal_days(trading_days):
     return int(math.ceil(trading_days * 7 / 5))
 
 
+def is_monthly(e):
+    """Standard monthly expiry: the third Friday."""
+    d = date.fromisoformat(str(e)[:10])
+    return d.weekday() == 4 and 15 <= d.day <= 21
+
+
 def pick_expiry(expiries, today, hold_days, earnings=None, king_expiry=None):
     """First listed expiry >= max(30 days, 2x the hold in calendar days, the King's expiry) that does not span earnings."""
     need = today + timedelta(days=max(int(_env("GD_OPT_MIN_DTE", 30)), 2 * _cal_days(hold_days)))
@@ -201,7 +209,7 @@ def pick_expiry(expiries, today, hold_days, earnings=None, king_expiry=None):
             earn = date.fromisoformat(str(earnings)[:10])
         except ValueError:
             earn = None
-    skipped = []
+    skipped, usable = [], []
     for e in sorted(expiries):
         d = date.fromisoformat(e)
         if d < need:
@@ -209,7 +217,12 @@ def pick_expiry(expiries, today, hold_days, earnings=None, king_expiry=None):
         if earn and today < earn <= d:
             skipped.append(e)
             continue
-        return e, None
+        usable.append(e)
+    if usable:
+        first = date.fromisoformat(usable[0])
+        slack = _env("GD_OPT_MONTHLY_SLACK", 21)
+        monthly = [e for e in usable if is_monthly(e) and (date.fromisoformat(e) - first).days <= slack]
+        return (monthly[0] if monthly else usable[0]), None
     if skipped:
         return None, f"every expiry from {need} spans earnings on {earn}: wait until after the report"
     return None, f"no listed expiry on or after {need}"
@@ -231,7 +244,9 @@ def pick_contract(rows, spot, dte, call):
         mid = (bid + ask) / 2 if bid > 0 and ask > bid else None
         c = {**r, "delta": round(d, 3), "theta_day": round(g["theta_day"], 4), "mid": round(mid, 4) if mid else None,
              "spread_pct": round((ask - bid) / mid, 4) if mid else None}
-        c["liquid"] = bool(mid and c["spread_pct"] <= max_spread and (r.get("oi") or 0) >= min_oi)
+        oi = r.get("oi") or 0
+        c["oi_note"] = "" if oi else "OI not reported by Yahoo; the spread decides"
+        c["liquid"] = bool(mid and c["spread_pct"] <= max_spread and (oi >= min_oi or oi == 0))
         cands.append(c)
     cands.sort(key=lambda c: abs(c["delta"] - 0.6))
     liquid = [c for c in cands if c["liquid"]]
@@ -259,7 +274,7 @@ def translate(plan, ch, today=None, room=None, open_premium=0.0, f=None, atr=Non
         out["reasons"].append("no direction")
         return out
     if ch and not ch.get("error") and ch.get("chains"):
-        out["chain_note"] = f"chain: {ch.get('yahoo') or out['vehicle']} spot {ch.get('spot')}, {len(ch['chains'])} expiries read"
+        out["chain_note"] = f"chain: {ch.get('yahoo') or out['vehicle']} spot {ch['spot']:.2f}, expiries read: {', '.join(sorted(ch['chains']))}"
     elif ch is not None:
         out["chain_note"] = f"chain: unavailable ({(ch or {}).get('error') or 'empty'})"
     ok, why = gate(f, side, atr, playbook_tag, today)
@@ -291,7 +306,7 @@ def translate(plan, ch, today=None, room=None, open_premium=0.0, f=None, atr=Non
     if not best:
         if any_:
             why = (f"{exp} {any_['strike']:g}{'C' if call else 'P'} (delta {any_['delta']}) fails liquidity: "
-                   f"spread {any_['spread_pct'] if any_['spread_pct'] is not None else 'n/a'} of mid (max "
+                   f"spread {format(any_['spread_pct'], '.1%') if any_['spread_pct'] is not None else 'n/a'} of mid (max "
                    f"{_env('GD_OPT_MAX_SPREAD', 0.05):.0%}), open interest {any_.get('oi')} (min {_env('GD_OPT_MIN_OI', 500):.0f})")
         else:
             why = f"no {exp} {'call' if call else 'put'} with delta {_env('GD_OPT_DELTA_MIN', 0.5)}-{_env('GD_OPT_DELTA_MAX', 0.7)}"
@@ -307,7 +322,7 @@ def translate(plan, ch, today=None, room=None, open_premium=0.0, f=None, atr=Non
     c["loss_per_contract"] = round(loss, 2)
     c["sideways_loss"] = round(((c["ask"] - c["bid"]) + c["theta_day"] * days) * 100, 2)
     chk("contract", True, f"{exp} {c['strike']:g}{'C' if call else 'P'} · delta {c['delta']} · bid {c['bid']:g} / ask {c['ask']:g} "
-        f"(spread {c['spread_pct']:.1%}) · OI {c.get('oi')} · IV {c.get('iv', 0):.0%}")
+        f"(spread {c['spread_pct']:.1%}) · OI {c.get('oi') or 'n/a'}{' (' + c['oi_note'] + ')' if c.get('oi_note') else ''} · IV {c.get('iv', 0):.0%}")
     n = int(out["budget"] // loss) if loss > 0 else 0
     chk("risk", n >= 1, f"one contract loses about ${loss:,.0f} at the stop {s_u:g} (move {move:.2f} x delta, spread, "
         f"{days // 2} days of decay); a trade that goes nowhere for {days} days loses about ${c['sideways_loss']:,.0f}; budget ${out['budget']:,.0f} = room ${room:,.0f} / 12")
