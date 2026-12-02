@@ -1,4 +1,6 @@
-"""Options translator for the prop account (observe mode: proposes and logs, never orders).
+"""Options translator (observe mode: proposes and logs, never orders). GD_ACCOUNT=cash (default) sizes on the cash
+account (risk = GD_MAX_RISK_PCT of capital, premium held <= GD_OPT_MAX_PREMIUM_PCT of it, any ticker); GD_ACCOUNT=prop
+applies the prop firm's rules below.
 
 Growth accounts may only BUY options: one long call or put per idea, no spreads. A Pro-style debit spread is
 computed beside it for comparison only, so `options-mark` can show later whether selling permissions would pay.
@@ -253,16 +255,41 @@ def pick_contract(rows, spot, dte, call):
     return (liquid[0] if liquid else None), (cands[0] if cands else None), liquid
 
 
-def translate(plan, ch, today=None, room=None, open_premium=0.0, f=None, atr=None, earnings=None, playbook_tag="", wl=None):
+def limits(room=None, capital=None, mode=None):
+    """The account's option limits. prop: budget = room / 12 ($150-$500), overnight premium <= 70% of room, whitelist.
+    cash: budget = capital x GD_MAX_RISK_PCT, premium held <= GD_OPT_MAX_PREMIUM_PCT (25%) of capital, any ticker."""
+    from .rules import account, mandate
+    acct = account()
+    mode = mode or acct["mode"]
+    if mode == "prop":
+        room = float(room if room is not None else _env("GD_PROP_ROOM", 3000))
+        return {"mode": "prop", "room": room, "budget": risk_budget(room), "cap": 0.7 * room,
+                "budget_desc": f"room ${room:,.0f} -> risk budget ${risk_budget(room):,.0f}",
+                "budget_rule": f"room ${room:,.0f} / 12", "cap_desc": f"70% of room ${0.7 * room:,.0f}"}
+    cap_ = float(capital if capital is not None else acct["capital"])
+    pct, prem = mandate()["max_risk_pct"], _env("GD_OPT_MAX_PREMIUM_PCT", 25)
+    b = round(cap_ * pct / 100, 2)
+    return {"mode": "cash", "room": cap_, "budget": b, "cap": cap_ * prem / 100,
+            "budget_desc": f"cash account ${cap_:,.0f} -> risk budget ${b:,.0f} ({pct:g}%)",
+            "budget_rule": f"{pct:g}% of ${cap_:,.0f}", "cap_desc": f"{prem:g}% of capital ${cap_ * prem / 100:,.0f}"}
+
+
+def translate(plan, ch, today=None, room=None, open_premium=0.0, f=None, atr=None, earnings=None, playbook_tag="", wl=None,
+              capital=None, mode=None):
     """plan: {symbol, side, entry, stop, target?, hold_days?, source?} in the SIGNAL symbol's prices.
     ch: chain() result for the vehicle. Returns a dict with verdict PROPOSE or SKIP, checks, the contract and the Pro spread."""
     today = today or date.today()
-    room = float(room if room is not None else _env("GD_PROP_ROOM", 3000))
+    lim = limits(room, capital, mode)
+    room = lim["room"]
     side = plan.get("side")
     out = {"symbol": plan.get("symbol"), "source": plan.get("source", ""), "side": side, "verdict": "SKIP", "checks": [],
-           "reasons": [], "contract": None, "pro": None, "budget": risk_budget(room), "room": room,
+           "reasons": [], "contract": None, "pro": None, "budget": lim["budget"], "room": room, "account": lim["mode"],
+           "budget_desc": lim["budget_desc"],
            "hold_days": int(plan.get("hold_days") or _env("GD_HOLD_DAYS", 10))}
     chk = lambda name, ok, detail: out["checks"].append({"name": name, "ok": bool(ok), "detail": detail})
+    if lim["mode"] == "cash":     # no firm whitelist in a cash account; SPX ideas still trade XSP (1/10 the size)
+        v, scale = VEHICLE.get(plan.get("symbol", "").upper(), (plan.get("symbol", "").upper(), 1.0))
+        wl = {v}
     v, scale = vehicle(plan.get("symbol", ""), wl)
     out["vehicle"] = v
     chk("whitelist", v is not None, f"{v} is whitelisted" + (f" (SPX ideas trade {v} at 1/10 the price)" if scale != 1 else "")
@@ -340,7 +367,7 @@ def translate(plan, ch, today=None, room=None, open_premium=0.0, f=None, atr=Non
         chk("contract", False, why)
         out["reasons"].append(why)
         return out
-    cap0 = 0.7 * room - float(open_premium or 0)
+    cap0 = lim["cap"] - float(open_premium or 0)
     fits = [c for c in tried if c["loss_per_contract"] <= budget and c["ask"] * 100 <= cap0]
     c = fits[0] if fits else min(tried, key=lambda c: c["loss_per_contract"])
     exp, dte = c["expiry"], c["dte"]
@@ -355,7 +382,7 @@ def translate(plan, ch, today=None, room=None, open_premium=0.0, f=None, atr=Non
     n = int(budget // loss) if loss > 0 else 0
     chk("risk", n >= 1, f"one contract: about ${c['loss_at_stop']:,.0f} if it closes at the stop {s_u:g} (move {move:.2f} x delta, "
         f"spread, {days // 2} days of decay), about ${c['sideways_loss']:,.0f} if it goes nowhere for {days} days; "
-        f"sized on the worse, ${loss:,.0f}, vs budget ${budget:,.0f} = room ${room:,.0f} / 12")
+        f"sized on the worse, ${loss:,.0f}, vs budget ${budget:,.0f} = {lim['budget_rule']}")
     if n < 1:
         out["reasons"].append(f"one contract risks ${loss:,.0f} (the worse of stop and sideways), over the ${budget:,.0f} budget"
                               + fit_hint(c, budget, e_u, s_u, scale, out["hold_days"], side))
@@ -374,11 +401,11 @@ def translate(plan, ch, today=None, room=None, open_premium=0.0, f=None, atr=Non
                                   "the option's cost")
             out["contract"] = {**c, "type": typ, "contracts": 0}
             return out
-    cap = 0.7 * room - float(open_premium or 0)
+    cap = lim["cap"] - float(open_premium or 0)
     while n >= 1 and n * c["ask"] * 100 > cap:
         n -= 1
     chk("overnight", n >= 1, f"premium ${max(n, 1) * c['ask'] * 100:,.0f} + already held ${float(open_premium or 0):,.0f} "
-        f"vs 70% of room ${0.7 * room:,.0f}")
+        f"vs {lim['cap_desc']}")
     if n < 1:
         out["reasons"].append(f"one contract costs ${c['ask'] * 100:,.0f}: over the overnight cap left (${cap:,.0f})")
         out["contract"] = {**c, "type": typ, "contracts": 0}
@@ -453,7 +480,7 @@ def text(res):
     if not res:
         return "- not run"
     lines = [f"**{res['verdict']}** · {res.get('source') or res['symbol']} {res['side']} via {res.get('vehicle') or 'n/a'} options · "
-             f"room ${res['room']:,.0f} -> risk budget ${res['budget']:,.0f}"]
+             f"{res.get('budget_desc') or ''}"]
     for c in res["checks"]:
         lines.append(f"- {'pass' if c['ok'] else 'FAIL'} · {c['name']}: {c['detail']}")
     c = res.get("contract")
@@ -464,7 +491,7 @@ def text(res):
                      f"stop, not on the option's price; the firm marks it at the bid.")
         p = res.get("pro")
         if p:
-            lines.append(f"Pro comparison (not tradeable on Growth): {c['strike']:g}/{p['short_strike']:g}{c['type']} debit "
+            lines.append(f"Spread comparison ({'not tradeable on Growth' if res.get('account') == 'prop' else 'needs a margin account'}): {c['strike']:g}/{p['short_strike']:g}{c['type']} debit "
                          f"{p['debit']:g}, max gain ${p['max_gain']:,.0f} vs max loss ${p['max_loss']:,.0f} "
                          f"({p['reward_risk']}R if held to expiry); about ${p['loss_at_stop']:,.0f} lost at the stop, so "
                          f"{p['contracts']} spread(s) in the same budget")
@@ -575,13 +602,18 @@ def mark(out_dir, chain_fn=None, bars_fn=None, today=None):
 
 
 def run(plan, out_dir, room=None, open_premium=0.0, f=None, atr=None, earnings=None, playbook_tag="", session=None, chain_fn=None,
-        dry=False):
+        dry=False, capital=None):
     """Fetch the chain, translate, log. Used by the CLI and by a GO run."""
-    v, _ = vehicle(plan.get("symbol", ""))
+    from .rules import account
+    if account()["mode"] == "cash":
+        v = VEHICLE.get(plan.get("symbol", "").upper(), (plan.get("symbol", "").upper(), 1.0))[0]
+    else:
+        v, _ = vehicle(plan.get("symbol", ""))
     hold = int(plan.get("hold_days") or _env("GD_HOLD_DAYS", 10))
     lo = max(int(_env("GD_OPT_MIN_DTE", 30)), 2 * _cal_days(hold))
     ch = (chain_fn or chain)(v, lo, lo + 60) if v else None
-    res = translate(plan, ch, room=room, open_premium=open_premium, f=f, atr=atr, earnings=earnings, playbook_tag=playbook_tag)
+    res = translate(plan, ch, room=room, open_premium=open_premium, f=f, atr=atr, earnings=earnings, playbook_tag=playbook_tag,
+                    capital=capital)
     if not dry:
         log(Path(out_dir) / "options.csv", res, session)
     res["dry"] = dry
@@ -603,6 +635,7 @@ def options_cli(args):
     plan = {"symbol": sym, "side": args.side, "entry": args.entry, "stop": args.stop, "target": args.target,
             "hold_days": args.hold, "source": src}
     res = run(plan, args.out, room=args.room, open_premium=args.open_premium, f=f, atr=atr, earnings=earn, playbook_tag=tag,
+              capital=getattr(args, "capital", None),
               session=(log_ or {}).get("session"), dry=getattr(args, "dry", False))
     head = f"Map: {sym} {(log_ or {}).get('session', 'none logged in the last 7 days')} · earnings: {earn or 'none found / n/a'}"
     tail = "Dry run: not logged." if res.get("dry") else f"Logged: {Path(args.out) / 'options.csv'}"

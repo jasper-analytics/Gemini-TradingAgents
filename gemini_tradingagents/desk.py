@@ -5,6 +5,7 @@ gemini-tradingagents AAPL:
   then hard Python rules, then a target position (entry, stop, Target 1 at 1R, Target 2) for the optional Alpaca PAPER order.
 """
 import json
+import math
 import os
 from datetime import datetime, timezone
 
@@ -209,10 +210,18 @@ def run(llm, sym, out_dir, capital=10_000, dry_run=False, only=None, deep=False,
                  "entry": float(verdict["entry"]), "stop": float(verdict["stop"]), "target_1": verdict.get("target_1"),
                  "target_2": verdict.get("target_2"), "target": verdict.get("target_2"), "verdict": final,
                  "exit_mode": verdict.get("exit_mode") or "target"}
-        if order["exit_mode"] == "trailing":
-            ta = float(verdict.get("trail_atr") or 0)
-            order.update(trail_atr=ta, trail_amount=round(ta * m["atr14"], 2), max_hold_days=verdict.get("max_hold_days"),
-                         strategy=verdict.get("strategy"))
+        if rules.account()["whole_shares"]:
+            whole = math.floor(calc["quantity"] + 1e-9)
+            if whole < 1:
+                rreasons.append(f"one whole share risks ${calc['risk_per_unit']:,.2f}, more than the ${calc['quantity'] * calc['risk_per_unit']:,.2f} "
+                                "allowed (GD_WHOLE_SHARES=1): no order")
+                final, order = "NO-GO", None
+            else:
+                order["qty"] = whole
+    if order and order["exit_mode"] == "trailing":
+        ta = float(verdict.get("trail_atr") or 0)
+        order.update(trail_atr=ta, trail_amount=round(ta * m["atr14"], 2), max_hold_days=verdict.get("max_hold_days"),
+                     strategy=verdict.get("strategy"))
     shadows = shadow_candidates(final, order, verdict, backtests, com_txt, m) if not dry_run else []
     gex_read = map_read(gmap, vol, verdict, order, shadows, backtests, bars, m, out_dir=out_dir)
     paths_file = None
@@ -224,13 +233,19 @@ def run(llm, sym, out_dir, capital=10_000, dry_run=False, only=None, deep=False,
         except Exception:
             paths_file = None
     opt = None
-    if order and not dry_run:      # prop account (Growth: buy options only): observe-mode translation, logged, never ordered
+    # options translation (observe mode, logged, never ordered): for every order, and in a cash account also for a short
+    # the judge liked but the account cannot take (a long put is the only bearish trade there)
+    cash_short = (rules.account()["mode"] == "cash" and verdict.get("decision") == "short"
+                  and verdict.get("verdict") in ("GO", "GO SMALLER") and calc)
+    src = order or ({"side": "sell", "entry": float(verdict["entry"]), "stop": float(verdict["stop"]),
+                     "target_1": verdict.get("target_1"), "max_hold_days": verdict.get("max_hold_days")} if cash_short else None)
+    if src and not dry_run:
         from . import optrade
         try:
             tr = (gex_read or {}).get("trades") or []
-            opt = optrade.run({"symbol": sym, "side": "long" if order["side"] == "buy" else "short", "entry": order["entry"],
-                               "stop": order["stop"], "target": order.get("target_1"), "hold_days": order.get("max_hold_days"),
-                               "source": "judge"}, out_dir, f=gmap["features"] if gmap and gmap.get("use") else None,
+            opt = optrade.run({"symbol": sym, "side": "long" if src["side"] == "buy" else "short", "entry": src["entry"],
+                               "stop": src["stop"], "target": src.get("target_1"), "hold_days": src.get("max_hold_days"),
+                               "source": "judge" if order else "judge (short, as a put)"}, out_dir, capital=capital, f=gmap["features"] if gmap and gmap.get("use") else None,
                               atr=m.get("atr14"), earnings=(earn or {}).get("next"),
                               playbook_tag=(tr[0].get("playbook") or "") if tr else "", session=m.get("date"))
         except Exception as e:
@@ -298,7 +313,7 @@ Computed in Python:
 ## GEX/VEX read (observe mode: not given to the judge, changes no verdict)
 {map_read_text(r)}{chr(10) + chr(10) + "Path chart: " + r["paths_file"] if r.get("paths_file") else ""}
 
-## Options for the prop account (observe mode: Growth buys options only)
+## Options (observe mode: logged, never ordered)
 {options_trade_text(r)}
 
 ## Revisit if (checked daily by `gemini-tradingagents watch`, free)

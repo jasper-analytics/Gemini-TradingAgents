@@ -88,7 +88,7 @@ def main(argv=None):
     if first and first not in cmds:
         ap.add_argument("symbol")
         ap.add_argument("--only", help="comma list of stages: vibe, committee, ta, aihf")
-        ap.add_argument("--capital", type=float, default=10_000)
+        ap.add_argument("--capital", type=float, default=None, help="account size in USD (default GD_CAPITAL, else 10000)")
         ap.add_argument("--deep", action="store_true", help="heavier Vibe-Trading run (2 years, 30 steps): slower and costlier")
         ap.add_argument("--fast", action="store_true", help="cheapest: Vibe-Trading 4 steps + one Argon committee call")
         ap.add_argument("--paper", action="store_true", help="build the Alpaca PAPER order from the latest verdict")
@@ -108,6 +108,9 @@ def main(argv=None):
                 return trail(args.symbol, out, send=args.send)
             return paper(args.symbol, out, send=args.send)
         from .desk import report_md, run
+        from .rules import account
+        if args.capital is None:
+            args.capital = account()["capital"]
         llm = Gemini(dry_run=args.dry_run)
         r = run(llm, args.symbol, out, args.capital, args.dry_run, args.only.split(",") if args.only else None, deep=args.deep, fast=args.fast,
                 gex={"paths": args.gex, "notes": args.gex_note, "as_of": args.gex_asof} if (args.gex or args.gex_note) else None,
@@ -191,6 +194,7 @@ def main(argv=None):
     op.add_argument("--room", type=float, help="drawdown room left in USD (default GD_PROP_ROOM, 3000)")
     op.add_argument("--open-premium", type=float, default=0.0, help="premium already held overnight, USD")
     op.add_argument("--source", default="manual", help="where the idea came from, e.g. 'playbook B'")
+    op.add_argument("--capital", type=float, help="cash account size in USD (default GD_CAPITAL)")
     op.add_argument("--dry", action="store_true", help="show the translation without logging it to options.csv")
     sub.add_parser("options-mark", help="re-price open options ideas in options.csv at the bid and settle them on their exit")
     args = ap.parse_args(argv)

@@ -1,7 +1,15 @@
 import csv
 from datetime import date
 
+import pytest
+
 from gemini_tradingagents import optrade
+
+
+@pytest.fixture(autouse=True)
+def prop_account(monkeypatch):
+    # these tests cover the prop firm's rules; the cash account has its own tests below
+    monkeypatch.setenv("GD_ACCOUNT", "prop")
 
 TODAY = date(2026, 12, 2)
 
@@ -64,7 +72,7 @@ def test_propose_long_call_sized_to_budget():
     assert c["type"] == "C" and c["expiry"] == "2027-01-15" and 0.5 <= c["delta"] <= 0.7
     assert c["contracts"] >= 1 and c["risk_total"] <= 250 and c["premium_total"] <= 0.7 * 3000
     assert r["pro"] and r["pro"]["short_strike"] <= 365 and r["pro"]["max_loss"] > 0
-    assert "Buy " in optrade.text(r) and "Pro comparison" in optrade.text(r)
+    assert "Buy " in optrade.text(r) and "Spread comparison (not tradeable on Growth)" in optrade.text(r)
 
 
 def test_wide_stop_does_not_fit_the_budget():
@@ -161,3 +169,21 @@ def test_reward_check_and_dry_run(tmp_path):
     assert none["verdict"] == "PROPOSE" and "reward unchecked" in optrade.text(none)
     res = optrade.run(plan, tmp_path, room=3000, chain_fn=lambda v, lo, hi: ch, dry=True)
     assert not (tmp_path / "options.csv").exists() and "dry run, not logged" in optrade.text(res)
+
+
+def test_cash_account_limits_and_no_whitelist(monkeypatch):
+    monkeypatch.setenv("GD_ACCOUNT", "cash")
+    monkeypatch.setenv("GD_CAPITAL", "2000")
+    monkeypatch.setenv("GD_MAX_RISK_PCT", "1.5")
+    lim = optrade.limits()
+    assert lim["mode"] == "cash" and lim["budget"] == 30 and lim["cap"] == 500
+    # a $2,000 account: a ~$1,700 AAPL call risks far more than $30, so the translator says so
+    r = optrade.translate(PLAN, fake_chain(), today=TODAY, f=short_gamma(), atr=7.0)
+    assert r["verdict"] == "SKIP" and "cash account $2,000 -> risk budget $30 (1.5%)" in optrade.text(r)
+    assert "over the $30 budget" in r["reasons"][0]
+    # no firm whitelist in a cash account
+    r = optrade.translate({**PLAN, "symbol": "ZZZZ"}, fake_chain(), today=TODAY, f=short_gamma(), atr=7.0)
+    assert r["checks"][0]["ok"]
+    # a bigger account with the same rules proposes, and the spread is labelled for a margin account
+    r = optrade.translate(PLAN, fake_chain(), today=TODAY, f=short_gamma(), atr=7.0, capital=20000)
+    assert r["verdict"] == "PROPOSE" and "needs a margin account" in optrade.text(r)

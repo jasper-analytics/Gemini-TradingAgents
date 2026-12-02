@@ -102,3 +102,17 @@ def test_run_ignores_an_unfinished_bar(monkeypatch):
     monkeypatch.setattr(watch, "finished_bars", lambda sym, b, now=None: (b[:-1], True))   # force "session open"
     r = desk.run(FakeLLM({"verdict": "NO-GO", "decision": "no trade", "reasons": ["r"]}), "TEST", _tmp())
     assert r["metrics"]["last_close"] == 100 and "unfinished session bar was ignored" in r["metrics_txt"]
+
+
+def test_cash_account_blocks_shorts(monkeypatch):
+    from gemini_tradingagents import rules
+    monkeypatch.setenv("GD_ACCOUNT", "cash")
+    plan = {"decision": "short", "entry": 100, "stop": 104, "target": 90}
+    v, reasons, _ = rules.check(plan, {"risk_usd": 20, "risk_per_unit": 4, "quantity": 5, "position_usd": 500,
+                                       "position_pct_capital": 25, "reward_risk": 2.5, "stop_in_atr": 1.0}, 2000)
+    assert v == "NO-GO" and "shorting is not possible" in reasons[0]
+    monkeypatch.setenv("GD_ACCOUNT", "prop")
+    assert rules.account()["mode"] == "prop"
+    monkeypatch.setenv("GD_WHOLE_SHARES", "1")
+    monkeypatch.setenv("GD_CAPITAL", "2000")
+    assert rules.account()["whole_shares"] and rules.account()["capital"] == 2000

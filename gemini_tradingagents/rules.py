@@ -10,6 +10,19 @@ from pathlib import Path
 ORDER = {"NO-GO": 0, "GO SMALLER": 1, "GO": 2}
 
 
+def account():
+    """GD_ACCOUNT: cash (default; shares and long options, no shorting, no margin) or prop (the prop firm's options
+    rules in the translator). GD_CAPITAL: account size when --capital is not given. GD_WHOLE_SHARES=1: round share
+    counts down (for a broker without fractional shares)."""
+    mode = (os.environ.get("GD_ACCOUNT") or "cash").strip().lower()
+    try:
+        cap = float(os.environ.get("GD_CAPITAL") or 10_000)
+    except ValueError:
+        cap = 10_000.0
+    return {"mode": "prop" if mode == "prop" else "cash", "capital": cap,
+            "whole_shares": (os.environ.get("GD_WHOLE_SHARES") or "0").strip() not in ("0", "", "false", "no")}
+
+
 def mandate():
     f = lambda k, d: float(os.environ.get(k, d))
     return {
@@ -73,6 +86,9 @@ def check(plan, calc, capital, day_pnl_pct=0.0, backtests=None):
         return "NO-GO", [f"daily loss {day_pnl_pct:.2f}% hit the {m['max_daily_loss_pct']}% limit"], 0.0
     if plan.get("decision") not in ("long", "short"):
         return "NO-GO", ["strategist chose no trade"], 0.0
+    if plan.get("decision") == "short" and account()["mode"] == "cash":
+        return "NO-GO", ["cash account: shorting is not possible; a bearish view can only be a long put (see the options "
+                         "section)"], 0.0
     if not calc:
         return "NO-GO", ["plan has no complete entry/stop/target, so risk cannot be computed"], 0.0
     trailing = plan.get("exit_mode") == "trailing"
