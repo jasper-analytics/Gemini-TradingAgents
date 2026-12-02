@@ -61,7 +61,7 @@ def option_trade(t, iv_entry, iv_exit, hold_days):
     exp = monthly_on_or_after(d0 + timedelta(days=max(int(_env("GD_OPT_MIN_DTE", 30)), 2 * _cal_days(hold_days))))
     T0, T1 = (exp - d0).days, max((exp - d1).days, 1)
     S0, S1 = t["entry_px"], t["exit_px"]
-    k, g0 = pick_strike(S0, T0, iv_entry)
+    k, g0 = pick_strike(S0, T0, iv_entry, _env("GD_BT_DELTA", 0.6))
     ask, bid0 = _quote(g0["price"])
     move = S0 - t["stop"]
     days = _cal_days(hold_days)
@@ -95,8 +95,8 @@ def report(symbols, bars_fn=None, vix_fn=None, years=10):
     except Exception:
         spy_rv = None
     budget, cap = 250.0, 2100.0
-    lines = [f"PLAYBOOK A AS BOUGHT CALLS (Black-Scholes on the VIX, {years:g} years; delta ~0.6, first monthly >= "
-             f"{max(int(_env('GD_OPT_MIN_DTE', 30)), 2 * _cal_days(hold))} days; spread {_env('GD_BT_SPREAD', 0.015):.1%} of the price; "
+    lines = [f"PLAYBOOK A AS BOUGHT CALLS (Black-Scholes on the VIX, {years:g} years; first monthly >= "
+             f"{max(int(_env('GD_OPT_MIN_DTE', 30)), 2 * _cal_days(hold))} days; delta target {_env('GD_BT_DELTA', 0.6):g}; spread {_env('GD_BT_SPREAD', 0.015):.1%} of the price; "
              "same entries and exits as the shares test; results in R of the risk each side would size on)",
              "A model, not quotes: read the direction and size of the effect, not the decimals."]
     pooled = []
@@ -146,4 +146,17 @@ def _block(name, rows, ratio, budget, cap):
             f"    calls (IV fixed):  win {sum(x > 0 for x in fx) / n:.0%} · avg {sum(fx) / n:+.2f}R · profit factor {_fmt_pf(_pf(fx))}\n"
             f"    avg IV change entry->exit {crush * 100:+.1f} points; avg premium ${sum(r['premium'] for r in rows) / n:,.0f}; "
             f"1 contract fits $250 risk and the $2,100 cap in {fit}/{n} (at that time's prices)\n"
-            f"    risk per contract: median ${med:,.0f} (range ${risks[0]:,.0f}-${risks[-1]:,.0f}); fits at $500 risk in {fit500}/{n}")
+            f"    risk per contract: median ${med:,.0f} (range ${risks[0]:,.0f}-${risks[-1]:,.0f}); fits at $500 risk in {fit500}/{n}\n"
+            + _subset(rows, 500, cap))
+
+
+def _subset(rows, budget, cap):
+    """The trades one contract could actually take at this budget: does the edge hold on them?"""
+    sub = [r for r in rows if r["risk"] <= budget and r["premium"] <= cap]
+    if not sub:
+        return f"    only the trades that fit ${budget:,.0f}: none"
+    m = len(sub)
+    sh, lv = [r["r"] for r in sub], [r["r_live"] for r in sub]
+    return (f"    only the {m} trades that fit ${budget:,.0f}: shares avg {sum(sh) / m:+.2f}R, profit factor {_fmt_pf(_pf(sh))} · "
+            f"calls win {sum(x > 0 for x in lv) / m:.0%}, avg {sum(lv) / m:+.2f}R, profit factor {_fmt_pf(_pf(lv))} · "
+            f"avg call P/L ${sum(r['pnl_live'] for r in sub) / m:+,.0f} per contract")
