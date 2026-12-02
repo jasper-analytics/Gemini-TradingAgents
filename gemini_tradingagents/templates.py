@@ -119,7 +119,9 @@ def backtest(bars, vix_by_date, windows=3, max_entry_atr=None):
                 px = bars[t + 1][1] * (1 - COST)
                 ret = px / pos["entry"] - 1
                 trades.append({"entry_date": bars[pos["i"]][0], "exit_date": bars[t + 1][0], "exit": hit, "ret": ret,
-                               "r": (px - pos["entry"]) / pos["risk"]})
+                               "r": (px - pos["entry"]) / pos["risk"], "signal_date": bars[pos["i"] - 1][0],
+                               "entry_px": pos["raw"], "stop": pos["stop"], "exit_px": bars[t + 1][1],
+                               "exit_signal_date": bars[t][0], "held": held})
                 equity[-1] = pos["base"] * (1 + ret)
                 pos = None
         else:

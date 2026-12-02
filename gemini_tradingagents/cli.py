@@ -170,6 +170,7 @@ def main(argv=None):
     t = sub.add_parser("template", help="backtest a playbook template on free daily data (no model calls); now: pit reversal")
     t.add_argument("symbols", nargs="+")
     t.add_argument("--years", type=float, default=10)
+    t.add_argument("--options", action="store_true", help="re-play the trades as the bought calls the options translator would pick (model-priced)")
     mp = sub.add_parser("map", help="read today's GEX/VEX screenshots only (no desk run), log the map and compare it with the last one")
     mp.add_argument("symbol")
     mp.add_argument("--gex", action="append", default=[], metavar="FILE", required=True)
@@ -216,6 +217,10 @@ def main(argv=None):
         print(run_map(llm, args.symbol, args.gex, args.gex_asof, args.out))
         return 0
     if args.cmd == "template":
+        if args.options:
+            from .optbacktest import report as oreport
+            print(oreport([s.upper() for s in args.symbols], years=args.years))
+            return 0
         from .templates import report
         print(report([s.upper() for s in args.symbols], years=args.years))
         return 0
