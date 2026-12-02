@@ -129,3 +129,20 @@ def test_pin_zone_names_the_expiry_that_carries_it():
           {"kind": "VEX", "strike": 101, "expiry": "2026-12-18", "value_k": 9000}]
     f = gexmap.features(cs, 100.0, "2026-12-01", 2.0, hold_days=10)
     assert f["pin_zones"][0]["expiry"] == "2026-12-18"
+
+
+
+def test_yahoo_row_without_a_close_is_finished_from_meta(monkeypatch):
+    from gemini_tradingagents import data
+    ts_prev, ts_last = 1796049000, 1796135400            # Nov 30 and Dec 1 2026, 09:30 New York
+    def payload(t_meta, px=351.2):
+        return {"chart": {"result": [{"meta": {"shortName": "Apple", "regularMarketPrice": px, "regularMarketTime": t_meta},
+                                      "timestamp": [ts_prev, ts_last],
+                                      "indicators": {"quote": [{"open": [359.05, 350.935], "high": [359.44, 351.72],
+                                                                "low": [352.11, 348.45], "close": [354.0, None],
+                                                                "volume": [62214900, 38431177]}]}}]}}
+    monkeypatch.setattr(data, "_get", lambda url: payload(1796158800))      # Dec 1 16:00 New York: session over
+    bars = data.daily_bars("AAPL")
+    assert bars[-1][0] == "2026-12-01" and bars[-1][4] == 351.2 and bars[-1][3] == 348.45
+    monkeypatch.setattr(data, "_get", lambda url: payload(1796144400))      # Dec 1 12:00 New York: still open
+    assert data.daily_bars("AAPL")[-1][0] == "2026-11-30"

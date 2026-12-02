@@ -51,12 +51,37 @@ def daily_bars(symbol, days=400):
     LAST_NAME[s] = res["meta"].get("longName") or res["meta"].get("shortName") or s
     q = res["indicators"]["quote"][0]
     out = []
-    for i, ts in enumerate(res["timestamp"]):
+    ts_all = res.get("timestamp") or []
+    for i, ts in enumerate(ts_all):
         vals = [q[k][i] for k in ("open", "high", "low", "close", "volume")]
-        if None in vals:
+        if None in vals and i == len(ts_all) - 1:
+            vals = _finish_last_row(res["meta"], ts, vals)
+        if vals is None or None in vals:
             continue
         out.append((datetime.fromtimestamp(ts, timezone.utc).date().isoformat(), *map(float, vals)))
     return out[-days:]
+
+
+def _finish_last_row(meta, ts, vals):
+    """Yahoo sometimes leaves the newest daily row without a close (or volume) for hours after the session ended,
+    while meta.regularMarketPrice already holds the final price. Fill the row from meta, but only when the last
+    regular-market trade is after that day's 16:00 New York close; otherwise the day is unfinished and stays out."""
+    from zoneinfo import ZoneInfo
+    o, h, l, c, v = vals
+    px, t = meta.get("regularMarketPrice"), meta.get("regularMarketTime")
+    if c is None:
+        if px is None or t is None:
+            return None
+        ny = ZoneInfo("America/New_York")
+        day = datetime.fromtimestamp(ts, ny).date()
+        last = datetime.fromtimestamp(t, ny)
+        if last.date() != day or (last.hour, last.minute) < (16, 0):
+            return None
+        c = float(px)
+        h = max(x for x in (h, c) if x is not None)
+        l = min(x for x in (l, c) if x is not None)
+        o = c if o is None else o
+    return [o, h, l, c, 0.0 if v is None else v]
 
 
 def _sma(xs, n):
