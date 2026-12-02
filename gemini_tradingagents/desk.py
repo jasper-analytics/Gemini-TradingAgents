@@ -223,7 +223,19 @@ def run(llm, sym, out_dir, capital=10_000, dry_run=False, only=None, deep=False,
                                      playbook.vol_of(vol), "(full run)")
         except Exception:
             paths_file = None
-    return {"plan_txt": ptxt, "symbol": sym, "generated": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"), "metrics_txt": mtxt,
+    opt = None
+    if order and not dry_run:      # prop account (Growth: buy options only): observe-mode translation, logged, never ordered
+        from . import optrade
+        try:
+            tr = (gex_read or {}).get("trades") or []
+            opt = optrade.run({"symbol": sym, "side": "long" if order["side"] == "buy" else "short", "entry": order["entry"],
+                               "stop": order["stop"], "target": order.get("target_1"), "hold_days": order.get("max_hold_days"),
+                               "source": "judge"}, out_dir, f=gmap["features"] if gmap and gmap.get("use") else None,
+                              atr=m.get("atr14"), earnings=(earn or {}).get("next"),
+                              playbook_tag=(tr[0].get("playbook") or "") if tr else "", session=m.get("date"))
+        except Exception as e:
+            opt = {"error": str(e)[:200]}
+    return {"options_trade": opt, "plan_txt": ptxt, "symbol": sym, "generated": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"), "metrics_txt": mtxt,
             "metrics": {k: m.get(k) for k in ("last_close", "date", "atr14")}, "vol": vol, "vol_txt": vtxt, "stages": st, "judge": verdict, "judge_engine": engine, "calc": calc,
             "rules": {"verdict": rv, "reasons": rreasons, "size_factor": factor},
             "laws": {"verdict": lv, "results": lres, "size_factor": lfactor, "numbers": lnums}, "final": final, "order": order,
@@ -285,6 +297,9 @@ Computed in Python:
 
 ## GEX/VEX read (observe mode: not given to the judge, changes no verdict)
 {map_read_text(r)}{chr(10) + chr(10) + "Path chart: " + r["paths_file"] if r.get("paths_file") else ""}
+
+## Options for the prop account (observe mode: Growth buys options only)
+{options_trade_text(r)}
 
 ## Revisit if (checked daily by `gemini-tradingagents watch`, free)
 {revisit_text(j)}
@@ -378,6 +393,16 @@ def map_read_text(r):
     from . import market
     mk = "\n\nMarket backdrop (latest logged index maps):\n" + market.text(g.get("market")) if "market" in g else ""
     return playbook.text(g["structure"], g["trades"]) + (f"\n- (read error: {g['error']})" if g.get("error") else "") + mk
+
+
+def options_trade_text(r):
+    o = r.get("options_trade")
+    if not o:
+        return "- none (no GO order to translate)"
+    if o.get("error"):
+        return f"- translator failed: {o['error']}"
+    from . import optrade
+    return optrade.text(o)
 
 
 def shadow_text(r):

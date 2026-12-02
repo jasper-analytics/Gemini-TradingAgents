@@ -6,6 +6,8 @@
   gemini-tradingagents AAPL --paper --send      send it to Alpaca PAPER (paper-api only)
   gemini-tradingagents audit strategy.py --report backtest.txt
   gemini-tradingagents watch                  free daily check: which tickers deserve a full run today
+  gemini-tradingagents options AAPL --side long --entry 352 --stop 347   prop-account options idea (observe, logged)
+  gemini-tradingagents options-mark           re-price logged options ideas at the bid; close them on their exit
   gemini-tradingagents shadow-backfill        shadow trades for older NO-GO reports (no model calls)
   gemini-tradingagents doctor                   what is installed, which keys are set
   gemini-tradingagents models                   which model does which job
@@ -79,8 +81,9 @@ def main(argv=None):
     ap = argparse.ArgumentParser(prog="gemini-tradingagents", description="Three proven trading repos, four Gemini 4 models, one verdict.")
     ap.add_argument("--dry-run", action="store_true", help="show every command, call nothing (no key needed)")
     ap.add_argument("--out", default="reports")
-    cmds = {"audit", "daily", "doctor", "map", "models", "report", "score", "shadow-backfill", "template", "watch"}
-    takes_value = {"--out", "--only", "--capital", "--report", "--gex", "--gex-note", "--gex-asof", "--earnings", "--years", "--time"}
+    cmds = {"audit", "daily", "doctor", "map", "models", "options", "options-mark", "report", "score", "shadow-backfill", "template", "watch"}
+    takes_value = {"--out", "--only", "--capital", "--report", "--gex", "--gex-note", "--gex-asof", "--earnings", "--years", "--time", "--side", "--entry", "--stop",
+                   "--target", "--hold", "--room", "--open-premium", "--source"}
     first = next((a for i, a in enumerate(argv) if not a.startswith("-") and (i == 0 or argv[i - 1] not in takes_value)), None)
     if first and first not in cmds:
         ap.add_argument("symbol")
@@ -177,7 +180,26 @@ def main(argv=None):
     dy.add_argument("--only", help="comma list of tickers")
     rp = sub.add_parser("report", help="rebuild a day's HTML report from the logged maps (free, no screenshots read)")
     rp.add_argument("session", help="YYYY-MM-DD")
+    op = sub.add_parser("options", help="translate a trade idea into one whitelisted long option for the prop account (observe mode)")
+    op.add_argument("symbol")
+    op.add_argument("--side", choices=["long", "short"], required=True)
+    op.add_argument("--entry", type=float, required=True, help="underlying entry price")
+    op.add_argument("--stop", type=float, required=True, help="underlying stop: the exit is a daily close past it")
+    op.add_argument("--target", type=float, help="underlying target (for the Pro spread comparison)")
+    op.add_argument("--hold", type=int, help="planned hold in trading days (default GD_HOLD_DAYS, 10)")
+    op.add_argument("--room", type=float, help="drawdown room left in USD (default GD_PROP_ROOM, 3000)")
+    op.add_argument("--open-premium", type=float, default=0.0, help="premium already held overnight, USD")
+    op.add_argument("--source", default="manual", help="where the idea came from, e.g. 'playbook B'")
+    sub.add_parser("options-mark", help="re-price open options ideas in options.csv at the bid and settle them on their exit")
     args = ap.parse_args(argv)
+    if args.cmd == "options":
+        from .optrade import options_cli
+        print(options_cli(args))
+        return 0
+    if args.cmd == "options-mark":
+        from .optrade import mark
+        print(mark(args.out))
+        return 0
     if args.cmd == "report":
         from .maps import rebuild
         print(rebuild(args.session, args.out))

@@ -1,0 +1,109 @@
+import csv
+from datetime import date
+
+from gemini_tradingagents import optrade
+
+TODAY = date(2026, 12, 2)
+
+
+def row(k, spot, dte, call=True, iv=0.25, spread=0.2, oi=2000):
+    g = optrade.greeks(spot, k, dte, iv, call)
+    mid = round(g["price"], 2)
+    return {"strike": float(k), "bid": round(mid - spread / 2, 2), "ask": round(mid + spread / 2, 2), "last": mid, "iv": iv,
+            "oi": oi, "contract": f"X{k}"}
+
+
+def fake_chain(spot=352.0, expiries=("2026-12-18", "2027-01-15", "2027-02-19"), **kw):
+    chains = {}
+    for e in expiries:
+        dte = (date.fromisoformat(e) - TODAY).days
+        ks = range(int(spot * 0.85) // 5 * 5, int(spot * 1.15), 5)
+        chains[e] = {"calls": [row(k, spot, dte, True, **kw) for k in ks], "puts": [row(k, spot, dte, False, **kw) for k in ks]}
+    return {"error": None, "spot": spot, "expiries": list(expiries), "chains": chains}
+
+
+PLAN = {"symbol": "AAPL", "side": "long", "entry": 352.0, "stop": 350.5, "target": 365.0, "hold_days": 10, "source": "playbook B"}
+
+
+def short_gamma(spot=352.0):
+    return {"spot": spot, "alignment": {"near": {"gex_k": -900.0}}, "thresholds_k": {"pocket": 50.0},
+            "pin_zones": [], "air_pockets": [], "king": {"strike": 360.0, "expiry": "2026-12-18"}}
+
+
+def test_whitelist_and_vehicle():
+    wl = optrade.whitelist()
+    assert len(wl) == 288 and {"AAPL", "QQQ", "XSP", "GOOGL", "MRUT", "DJX"} <= wl
+    assert optrade.vehicle("SPX") == ("XSP", 0.1) and optrade.vehicle("aapl") == ("AAPL", 1.0)
+    assert optrade.vehicle("NDX")[0] is None and "whitelist" in optrade.vehicle("NDX")[1]
+
+
+def test_risk_budget_follows_room():
+    assert optrade.risk_budget(3000) == 250 and optrade.risk_budget(1200) == 150 and optrade.risk_budget(9000) == 500
+
+
+def test_greeks_sane():
+    c, p = optrade.greeks(100, 100, 30, 0.2, True), optrade.greeks(100, 100, 30, 0.2, False)
+    assert 0.5 < c["delta"] < 0.56 and -0.5 < p["delta"] < -0.44 and c["theta_day"] > 0
+    assert abs((c["price"] - p["price"]) - (100 - 100 * 2.718281828 ** (-0.04 * 30 / 365))) < 1e-6   # put-call parity
+
+
+def test_expiry_rules():
+    ex = ["2026-12-18", "2027-01-15", "2027-02-19"]
+    assert optrade.pick_expiry(ex, TODAY, 10)[0] == "2027-01-15"            # >= 30 days and >= 2 x 14 calendar days
+    assert optrade.pick_expiry(ex, TODAY, 10, earnings="2027-01-29")[0] == "2027-01-15"
+    assert optrade.pick_expiry(ex, TODAY, 10, earnings="2027-02-26")[0] == "2027-01-15"
+    assert optrade.pick_expiry(ex, TODAY, 10, earnings="2027-01-10")[0] is None          # every usable expiry spans it
+    e, why = optrade.pick_expiry(ex, TODAY, 10, earnings="2026-12-20")
+    assert e is None and "earnings" in why
+
+
+def test_propose_long_call_sized_to_budget():
+    r = optrade.translate(PLAN, fake_chain(), today=TODAY, room=3000, f=short_gamma(), atr=7.0, wl=optrade.whitelist())
+    assert r["verdict"] == "PROPOSE", r["reasons"]
+    c = r["contract"]
+    assert c["type"] == "C" and c["expiry"] == "2027-01-15" and 0.5 <= c["delta"] <= 0.7
+    assert c["contracts"] >= 1 and c["risk_total"] <= 250 and c["premium_total"] <= 0.7 * 3000
+    assert r["pro"] and r["pro"]["short_strike"] <= 365 and r["pro"]["max_loss"] > 0
+    assert "Buy " in optrade.text(r) and "Pro comparison" in optrade.text(r)
+
+
+def test_wide_stop_does_not_fit_the_budget():
+    r = optrade.translate({**PLAN, "stop": 338.0}, fake_chain(), today=TODAY, room=3000, f=short_gamma(), atr=7.0)
+    assert r["verdict"] == "SKIP" and "over the $250 budget" in r["reasons"][0]
+
+
+def test_pin_and_long_gamma_skip_but_pit_reversal_passes():
+    pin = {**short_gamma(), "alignment": {"near": {"gex_k": 900.0}}, "pin_zones": [{"strike": 355.0, "expiry": "2026-12-18", "distance_atr": 0.4}]}
+    r = optrade.translate(PLAN, fake_chain(), today=TODAY, room=3000, f=pin, atr=7.0)
+    assert r["verdict"] == "SKIP" and "pin at 355" in r["reasons"][0]
+    lg = {**pin, "pin_zones": []}
+    assert "long gamma" in optrade.translate(PLAN, fake_chain(), today=TODAY, f=lg, atr=7.0)["reasons"][0]
+    pocket = {**lg, "air_pockets": [{"from": 355.0, "to": 362.5, "side": "above"}]}
+    assert optrade.gate(pocket, "long", 7.0)[0] and optrade.gate(lg, "long", 7.0, "A pit reversal")[0]
+
+
+def test_illiquid_and_overnight_cap():
+    r = optrade.translate(PLAN, fake_chain(spread=3.0), today=TODAY, room=3000, f=short_gamma(), atr=7.0)
+    assert r["verdict"] == "SKIP" and "fails liquidity" in r["reasons"][0]
+    r = optrade.translate(PLAN, fake_chain(), today=TODAY, room=3000, open_premium=1900, f=short_gamma(), atr=7.0)
+    assert r["verdict"] == "SKIP" and "overnight cap" in r["reasons"][0]
+
+
+def test_spx_idea_trades_xsp_at_a_tenth():
+    plan = {"symbol": "SPX", "side": "long", "entry": 7400.0, "stop": 7388.0, "hold_days": 5}
+    r = optrade.translate(plan, fake_chain(spot=740.0, iv=0.15), today=TODAY, room=3000, f=None, atr=None)
+    assert r["vehicle"] == "XSP" and r["verdict"] == "PROPOSE", r["reasons"]
+    assert r["contract"]["strike"] < 800                                   # XSP strikes, not SPX strikes
+
+
+def test_log_and_mark(tmp_path):
+    res = optrade.run(PLAN, tmp_path, room=3000, f=short_gamma(), atr=7.0, session="2026-12-01",
+                      chain_fn=lambda v, lo, hi: fake_chain())
+    assert res["verdict"] == "PROPOSE"
+    optrade.run({**PLAN, "stop": 330.0}, tmp_path, room=3000, f=short_gamma(), atr=7.0, session="2026-12-01",
+                chain_fn=lambda v, lo, hi: fake_chain())
+    bars = [("2026-12-01", 0, 0, 0, 352.0, 0), ("2026-12-02", 0, 0, 0, 348.0, 0)]      # closed below the 350.5 stop
+    txt = optrade.mark(tmp_path, chain_fn=lambda v, lo, hi: fake_chain(), bars_fn=lambda s, n: bars, today=TODAY)
+    rows = list(csv.DictReader((tmp_path / "options.csv").open()))
+    assert rows[0]["status"] == "stopped 2026-12-02" and rows[1]["status"] == "skipped"
+    assert float(rows[0]["pnl_bid"]) < 0 and "1 closed" in txt and "1 skipped" in txt

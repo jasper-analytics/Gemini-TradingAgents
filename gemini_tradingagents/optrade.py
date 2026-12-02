@@ -1,0 +1,488 @@
+"""Options translator for the prop account (observe mode: proposes and logs, never orders).
+
+Growth accounts may only BUY options: one long call or put per idea, no spreads. A Pro-style debit spread is
+computed beside it for comparison only, so `options-mark` can show later whether selling permissions would pay.
+
+Firm rules built in (prop FAQ, 2026-12-02):
+- only whitelisted tickers (whitelist.txt); SPX ideas trade XSP (1/10 size, cash-settled, European);
+- equity is marked at the side you would close on: a long option at the BID, so the fill costs the spread at once;
+- Live stage: what is held overnight is capped at 70% of the remaining drawdown room (we apply it from day one).
+
+Choices agreed for the 50K Growth account:
+- risk per idea = remaining room / 12, between $150 and $500;
+- movement setups only: short gamma near spot, a pit reversal, or an open air pocket in the trade's direction;
+  a pin or long gamma near spot means skip (bought premium decays while price stalls);
+- expiry >= 30 days and >= 2x the hold, after the GEX expiry that carries the King, never across earnings;
+- delta 0.5-0.7, bid/ask spread <= 5% of mid, open interest >= 500 on the contract.
+"""
+import csv
+import json
+import math
+import os
+import subprocess
+from datetime import date, datetime, timedelta
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+VEHICLE = {"SPX": ("XSP", 0.1), "SPXW": ("XSP", 0.1)}       # signal symbol -> (contract symbol, price scale)
+YAHOO = {"XSP": ["^XSP", "XSP"], "SPX": ["^SPX"], "MRUT": ["^MRUT", "MRUT"], "DJX": ["^DJX", "DJX"],
+         "RUT": ["^RUT"], "VIX": ["^VIX"], "OEX": ["^OEX"], "XEO": ["^XEO"], "BRKB": ["BRK-B"]}
+LOG_COLUMNS = ["logged", "session", "symbol", "vehicle", "source", "side", "verdict", "expiry", "type", "strike", "contracts",
+               "ask", "bid", "mid", "delta", "iv", "theta_day", "loss_per_contract", "budget", "room", "premium_total",
+               "u_entry", "u_stop", "u_target", "hold_days", "pro_short", "pro_debit", "pro_width", "pro_contracts", "reasons",
+               "status", "marked", "bid_now", "mid_now", "pnl_bid", "pro_value_now", "pro_pnl"]
+
+
+def _env(name, default):
+    try:
+        return float(os.environ.get(name) or default)
+    except ValueError:
+        return float(default)
+
+
+def whitelist(path=None):
+    p = Path(path) if path else HERE / "whitelist.txt"
+    return {ln.strip().upper() for ln in p.read_text(encoding="utf-8").splitlines() if ln.strip() and not ln.startswith("#")}
+
+
+def vehicle(sym, wl=None):
+    """(contract symbol, scale) for a signal symbol, or (None, reason)."""
+    s = sym.upper()
+    v, scale = VEHICLE.get(s, (s, 1.0))
+    wl = wl if wl is not None else whitelist()
+    if v not in wl:
+        return None, f"{v} is not on the firm's ticker whitelist"
+    return v, scale
+
+
+def risk_budget(room):
+    """Dollars one idea may lose at its stop: remaining drawdown room / 12, clamped to $150-$500."""
+    lo, hi, div = _env("GD_OPT_RISK_MIN", 150), _env("GD_OPT_RISK_MAX", 500), _env("GD_OPT_RISK_DIV", 12)
+    return round(min(hi, max(lo, room / div)), 2)
+
+
+# ---------- Black-Scholes (Yahoo's chain has IV but no greeks) ----------
+def _N(x):
+    return 0.5 * (1 + math.erf(x / math.sqrt(2)))
+
+
+def _n(x):
+    return math.exp(-x * x / 2) / math.sqrt(2 * math.pi)
+
+
+def greeks(S, K, days, iv, call=True, r=None):
+    """{price, delta, theta_day} per share; theta is the value lost per calendar day (positive number)."""
+    r = _env("GD_OPT_RATE", 0.04) if r is None else r
+    T = max(days, 0.5) / 365
+    if not (S and K and iv and iv > 0):
+        return None
+    d1 = (math.log(S / K) + (r + iv * iv / 2) * T) / (iv * math.sqrt(T))
+    d2 = d1 - iv * math.sqrt(T)
+    if call:
+        price = S * _N(d1) - K * math.exp(-r * T) * _N(d2)
+        delta = _N(d1)
+        theta = -S * _n(d1) * iv / (2 * math.sqrt(T)) - r * K * math.exp(-r * T) * _N(d2)
+    else:
+        price = K * math.exp(-r * T) * _N(-d2) - S * _N(-d1)
+        delta = _N(d1) - 1
+        theta = -S * _n(d1) * iv / (2 * math.sqrt(T)) + r * K * math.exp(-r * T) * _N(-d2)
+    return {"price": price, "delta": delta, "theta_day": abs(theta) / 365}
+
+
+# ---------- chain from Yahoo via yfinance (Vibe-Trading's venv has it; it handles Yahoo's cookie/crumb) ----------
+CHAIN_SCRIPT = r"""
+import datetime as dt, json, sys
+import yfinance as yf
+cands, lo, hi = sys.argv[1].split(","), int(sys.argv[2]), int(sys.argv[3])
+today, out = dt.date.today(), {"error": None}
+for ys in cands:
+    try:
+        t = yf.Ticker(ys)
+        exps = list(t.options or [])
+        if not exps:
+            out["error"] = f"{ys}: no expiries"
+            continue
+        spot = None
+        try:
+            spot = float(t.fast_info["last_price"])
+        except Exception:
+            h = t.history(period="5d")
+            spot = float(h["Close"].iloc[-1]) if len(h) else None
+        keep = [e for e in exps if lo <= (dt.date.fromisoformat(e) - today).days <= hi][:6]
+        chains = {}
+        for e in keep:
+            oc = t.option_chain(e)
+            rows = lambda df: [{"strike": float(x.strike), "bid": float(x.bid or 0), "ask": float(x.ask or 0),
+                                "last": float(x.lastPrice or 0), "iv": float(x.impliedVolatility or 0),
+                                "oi": int(x.openInterest or 0) if x.openInterest == x.openInterest else 0,
+                                "contract": x.contractSymbol}
+                               for x in df.itertuples() if spot is None or abs(float(x.strike) / spot - 1) <= 0.25]
+            chains[e] = {"calls": rows(oc.calls), "puts": rows(oc.puts)}
+        out = {"error": None, "yahoo": ys, "spot": spot, "expiries": exps, "chains": chains}
+        break
+    except Exception as ex:
+        out["error"] = f"{ys}: {str(ex)[:160]}"
+print(json.dumps(out))
+"""
+
+
+def chain(sym, min_dte, max_dte):
+    """{"spot", "expiries", "chains": {expiry: {"calls": [...], "puts": [...]}}} or {"error": ...}. Never raises."""
+    from .watch import _vibe_python
+    py = _vibe_python()
+    if not py:
+        return {"error": "Vibe-Trading's Python not found (it provides yfinance)"}
+    cands = ",".join(YAHOO.get(sym.upper(), [sym.upper()]))
+    try:
+        p = subprocess.run([py, "-I", "-c", CHAIN_SCRIPT, cands, str(int(min_dte)), str(int(max_dte))],
+                           capture_output=True, text=True, timeout=180)
+        return json.loads(p.stdout.strip().splitlines()[-1])
+    except Exception as e:
+        return {"error": f"chain lookup failed: {str(e)[:160]}"}
+
+
+# ---------- the translation ----------
+def gate(f, side, atr, playbook_tag=""):
+    """(ok, reason): does the map favour a bought option (movement) over a sold one (stall)?"""
+    if not f:
+        return True, "no usable map: regime unchecked (treat as lower confidence)"
+    from .gexmap import regime
+    rg = regime(f)
+    spot = f.get("spot")
+    if str(playbook_tag).startswith("A"):
+        return True, "pit reversal (playbook A): a fast bounce out of -GEX suits a bought option"
+    pins = [p for p in f.get("pin_zones") or [] if atr and abs(p.get("distance_atr") or 9) <= 1.0]
+    if pins:
+        return False, (f"pin at {pins[0]['strike']:g} within 1 ATR (into {pins[0].get('expiry')}): price stalls, "
+                       "bought premium decays; a seller's setup (Pro only)")
+    want = "above" if side == "long" else "below"
+    pocket = next((p for p in f.get("air_pockets") or [] if p["side"] in (want, "around") and spot is not None and atr
+                   and min(abs(p["from"] - spot), abs(p["to"] - spot)) <= 1.0 * atr), None)
+    if rg == "short gamma":
+        return True, "short gamma near spot: dealers chase moves, which a bought option needs"
+    if pocket:
+        return True, f"air pocket {pocket['from']:g}-{pocket['to']:g} {want} spot: room to move fast"
+    if rg == "long gamma":
+        return False, "long gamma near spot and no air pocket in the trade's direction: moves get damped, premium decays"
+    return True, "flat gamma near spot: no map edge either way"
+
+
+def _cal_days(trading_days):
+    return int(math.ceil(trading_days * 7 / 5))
+
+
+def pick_expiry(expiries, today, hold_days, earnings=None, king_expiry=None):
+    """First listed expiry >= max(30 days, 2x the hold in calendar days, the King's expiry) that does not span earnings."""
+    need = today + timedelta(days=max(int(_env("GD_OPT_MIN_DTE", 30)), 2 * _cal_days(hold_days)))
+    if king_expiry:
+        try:
+            need = max(need, date.fromisoformat(str(king_expiry)[:10]))
+        except ValueError:
+            pass
+    earn = None
+    if earnings:
+        try:
+            earn = date.fromisoformat(str(earnings)[:10])
+        except ValueError:
+            earn = None
+    skipped = []
+    for e in sorted(expiries):
+        d = date.fromisoformat(e)
+        if d < need:
+            continue
+        if earn and today < earn <= d:
+            skipped.append(e)
+            continue
+        return e, None
+    if skipped:
+        return None, f"every expiry from {need} spans earnings on {earn}: wait until after the report"
+    return None, f"no listed expiry on or after {need}"
+
+
+def pick_contract(rows, spot, dte, call):
+    """Contracts with delta 0.5-0.7 ranked by closeness to 0.6; returns (best liquid, best any, notes)."""
+    lo, hi = _env("GD_OPT_DELTA_MIN", 0.5), _env("GD_OPT_DELTA_MAX", 0.7)
+    max_spread, min_oi = _env("GD_OPT_MAX_SPREAD", 0.05), _env("GD_OPT_MIN_OI", 500)
+    cands = []
+    for r in rows:
+        g = greeks(spot, r["strike"], dte, r.get("iv"), call)
+        if not g:
+            continue
+        d = abs(g["delta"])
+        if not lo <= d <= hi:
+            continue
+        bid, ask = r.get("bid") or 0, r.get("ask") or 0
+        mid = (bid + ask) / 2 if bid > 0 and ask > bid else None
+        c = {**r, "delta": round(d, 3), "theta_day": round(g["theta_day"], 4), "mid": round(mid, 4) if mid else None,
+             "spread_pct": round((ask - bid) / mid, 4) if mid else None}
+        c["liquid"] = bool(mid and c["spread_pct"] <= max_spread and (r.get("oi") or 0) >= min_oi)
+        cands.append(c)
+    cands.sort(key=lambda c: abs(c["delta"] - 0.6))
+    liquid = [c for c in cands if c["liquid"]]
+    return (liquid[0] if liquid else None), (cands[0] if cands else None)
+
+
+def translate(plan, ch, today=None, room=None, open_premium=0.0, f=None, atr=None, earnings=None, playbook_tag="", wl=None):
+    """plan: {symbol, side, entry, stop, target?, hold_days?, source?} in the SIGNAL symbol's prices.
+    ch: chain() result for the vehicle. Returns a dict with verdict PROPOSE or SKIP, checks, the contract and the Pro spread."""
+    today = today or date.today()
+    room = float(room if room is not None else _env("GD_PROP_ROOM", 3000))
+    side = plan.get("side")
+    out = {"symbol": plan.get("symbol"), "source": plan.get("source", ""), "side": side, "verdict": "SKIP", "checks": [],
+           "reasons": [], "contract": None, "pro": None, "budget": risk_budget(room), "room": room,
+           "hold_days": int(plan.get("hold_days") or _env("GD_HOLD_DAYS", 10))}
+    chk = lambda name, ok, detail: out["checks"].append({"name": name, "ok": bool(ok), "detail": detail})
+    v, scale = vehicle(plan.get("symbol", ""), wl)
+    out["vehicle"] = v
+    chk("whitelist", v is not None, f"{v} is whitelisted" + (f" (SPX ideas trade {v} at 1/10 the price)" if scale != 1 else "")
+        if v else scale)
+    if v is None:
+        out["reasons"].append(scale)
+        return out
+    if side not in ("long", "short"):
+        out["reasons"].append("no direction")
+        return out
+    ok, why = gate(f, side, atr, playbook_tag)
+    chk("regime", ok, why)
+    if not ok:
+        out["reasons"].append(why)
+        return out
+    if not ch or ch.get("error") or not ch.get("chains"):
+        out["reasons"].append(f"no option chain: {(ch or {}).get('error') or 'empty'}")
+        return out
+    spot = ch.get("spot")
+    try:
+        e_u, s_u = float(plan["entry"]), float(plan["stop"])
+    except (KeyError, TypeError, ValueError):
+        out["reasons"].append("plan has no entry/stop")
+        return out
+    t_u = plan.get("target")
+    out.update(u_entry=e_u, u_stop=s_u, u_target=t_u)
+    king_exp = ((f or {}).get("king") or {}).get("expiry")
+    exp, why = pick_expiry(list(ch["chains"]), today, out["hold_days"], earnings, king_exp)
+    chk("expiry", exp is not None, f"{exp} ({(date.fromisoformat(exp) - today).days} days)" if exp else why)
+    if not exp:
+        out["reasons"].append(why)
+        return out
+    dte = (date.fromisoformat(exp) - today).days
+    call = side == "long"
+    rows = ch["chains"][exp]["calls" if call else "puts"]
+    best, any_ = pick_contract(rows, spot, dte, call)
+    if not best:
+        if any_:
+            why = (f"{exp} {any_['strike']:g}{'C' if call else 'P'} (delta {any_['delta']}) fails liquidity: "
+                   f"spread {any_['spread_pct'] if any_['spread_pct'] is not None else 'n/a'} of mid (max "
+                   f"{_env('GD_OPT_MAX_SPREAD', 0.05):.0%}), open interest {any_.get('oi')} (min {_env('GD_OPT_MIN_OI', 500):.0f})")
+        else:
+            why = f"no {exp} {'call' if call else 'put'} with delta {_env('GD_OPT_DELTA_MIN', 0.5)}-{_env('GD_OPT_DELTA_MAX', 0.7)}"
+        chk("contract", False, why)
+        out["reasons"].append(why)
+        return out
+    c = best
+    move = abs(e_u - s_u) * scale
+    # loss at the stop, as the firm marks it: delta x the move to the stop + the bid/ask paid at once + decay until the
+    # stop is hit (half the hold on average). A trade that goes nowhere instead loses the spread + the full hold's decay.
+    days = _cal_days(out["hold_days"])
+    loss = (c["delta"] * move + (c["ask"] - c["bid"]) + c["theta_day"] * days / 2) * 100
+    c["loss_per_contract"] = round(loss, 2)
+    c["sideways_loss"] = round(((c["ask"] - c["bid"]) + c["theta_day"] * days) * 100, 2)
+    chk("contract", True, f"{exp} {c['strike']:g}{'C' if call else 'P'} · delta {c['delta']} · bid {c['bid']:g} / ask {c['ask']:g} "
+        f"(spread {c['spread_pct']:.1%}) · OI {c.get('oi')} · IV {c.get('iv', 0):.0%}")
+    n = int(out["budget"] // loss) if loss > 0 else 0
+    chk("risk", n >= 1, f"one contract loses about ${loss:,.0f} at the stop {s_u:g} (move {move:.2f} x delta, spread, "
+        f"{days // 2} days of decay); a trade that goes nowhere for {days} days loses about ${c['sideways_loss']:,.0f}; budget ${out['budget']:,.0f} = room ${room:,.0f} / 12")
+    if n < 1:
+        out["reasons"].append(f"one contract risks ${loss:,.0f} at the stop, over the ${out['budget']:,.0f} budget: "
+                              "needs a tighter stop at a map level, or skip")
+        out["contract"] = {**c, "expiry": exp, "type": "C" if call else "P", "contracts": 0}
+        return out
+    cap = 0.7 * room - float(open_premium or 0)
+    while n >= 1 and n * c["ask"] * 100 > cap:
+        n -= 1
+    chk("overnight", n >= 1, f"premium ${max(n, 1) * c['ask'] * 100:,.0f} + already held ${float(open_premium or 0):,.0f} "
+        f"vs 70% of room ${0.7 * room:,.0f}")
+    if n < 1:
+        out["reasons"].append(f"one contract costs ${c['ask'] * 100:,.0f}: over the overnight cap left (${cap:,.0f})")
+        out["contract"] = {**c, "expiry": exp, "type": "C" if call else "P", "contracts": 0}
+        return out
+    out["contract"] = {**c, "expiry": exp, "type": "C" if call else "P", "contracts": n,
+                       "premium_total": round(n * c["ask"] * 100, 2), "risk_total": round(n * loss, 2)}
+    out["verdict"] = "PROPOSE"
+    out["pro"] = pro_spread(rows, c, call, t_u, scale, spot=spot, dte=dte, move=move, budget=out["budget"])
+    return out
+
+
+def pro_spread(rows, long_leg, call, target_u, scale, spot=None, dte=None, move=None, budget=None):
+    """Comparison only (needs selling permissions = Pro): sell the strike at or just inside the target node.
+    Sized like the long option: the loss if the underlying closes at the stop, at the firm's marks (both spreads paid)."""
+    if target_u is None:
+        return None
+    t = float(target_u) * scale
+    k = long_leg["strike"]
+    pool = [r for r in rows if (k < r["strike"] <= t if call else t <= r["strike"] < k)]
+    if not pool:
+        return None
+    short = max(pool, key=lambda r: r["strike"]) if call else min(pool, key=lambda r: r["strike"])
+    debit = long_leg["ask"] - (short.get("bid") or 0)
+    width = abs(short["strike"] - k)
+    if debit <= 0 or width <= 0:
+        return None
+    gs = greeks(spot, short["strike"], dte, short.get("iv"), call) if spot and dte else None
+    net_delta = long_leg["delta"] - (abs(gs["delta"]) if gs else 0)
+    loss = min(debit, net_delta * (move or 0) + (long_leg["ask"] - long_leg["bid"]) + ((short.get("ask") or 0) - (short.get("bid") or 0))) * 100
+    budget = budget or risk_budget(_env("GD_PROP_ROOM", 3000))
+    return {"short_strike": short["strike"], "debit": round(debit, 4), "width": width,
+            "max_gain": round((width - debit) * 100, 2), "max_loss": round(debit * 100, 2), "loss_at_stop": round(loss, 2),
+            "reward_risk": round((width - debit) / debit, 2), "contracts": int(budget // loss) if loss > 0 else 0}
+
+
+def text(res):
+    if not res:
+        return "- not run"
+    lines = [f"**{res['verdict']}** · {res.get('source') or res['symbol']} {res['side']} via {res.get('vehicle') or 'n/a'} options · "
+             f"room ${res['room']:,.0f} -> risk budget ${res['budget']:,.0f}"]
+    for c in res["checks"]:
+        lines.append(f"- {'pass' if c['ok'] else 'FAIL'} · {c['name']}: {c['detail']}")
+    c = res.get("contract")
+    if res["verdict"] == "PROPOSE" and c:
+        lines.append(f"\nBuy {c['contracts']} x {res['vehicle']} {c['expiry']} {c['strike']:g}{c['type']} at or under {c['ask']:g} "
+                     f"(premium ${c['premium_total']:,.0f}; about ${c['risk_total']:,.0f} lost if the underlying closes past "
+                     f"{res['u_stop']:g}). Exit on that close, not on the option's price; the firm marks it at the bid.")
+        p = res.get("pro")
+        if p:
+            lines.append(f"Pro comparison (not tradeable on Growth): {c['strike']:g}/{p['short_strike']:g}{c['type']} debit "
+                         f"{p['debit']:g}, max gain ${p['max_gain']:,.0f} vs max loss ${p['max_loss']:,.0f} "
+                         f"({p['reward_risk']}R if held to expiry); about ${p['loss_at_stop']:,.0f} lost at the stop, so "
+                         f"{p['contracts']} spread(s) in the same budget")
+    elif res["reasons"]:
+        lines.append("\nNo options trade: " + "; ".join(res["reasons"]))
+    lines.append("\nObserve mode: logged to options.csv, never ordered. Not financial advice.")
+    return "\n".join(lines)
+
+
+def log(path, res, session=None):
+    """Append one translation to options.csv (both PROPOSE and SKIP, so skips can be scored too)."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    new = not path.exists()
+    c, p = res.get("contract") or {}, res.get("pro") or {}
+    row = {"logged": datetime.now().strftime("%Y-%m-%d %H:%M"), "session": session or "", "symbol": res["symbol"],
+           "vehicle": res.get("vehicle") or "", "source": res.get("source", ""), "side": res["side"], "verdict": res["verdict"],
+           "expiry": c.get("expiry", ""), "type": c.get("type", ""), "strike": c.get("strike", ""), "contracts": c.get("contracts", ""),
+           "ask": c.get("ask", ""), "bid": c.get("bid", ""), "mid": c.get("mid", ""), "delta": c.get("delta", ""), "iv": c.get("iv", ""),
+           "theta_day": c.get("theta_day", ""), "loss_per_contract": c.get("loss_per_contract", ""), "budget": res["budget"],
+           "room": res["room"], "premium_total": c.get("premium_total", ""), "u_entry": res.get("u_entry", ""),
+           "u_stop": res.get("u_stop", ""), "u_target": res.get("u_target") if res.get("u_target") is not None else "",
+           "hold_days": res["hold_days"], "pro_short": p.get("short_strike", ""), "pro_debit": p.get("debit", ""),
+           "pro_width": p.get("width", ""), "pro_contracts": p.get("contracts", ""), "reasons": " | ".join(res["reasons"]),
+           "status": "open" if res["verdict"] == "PROPOSE" else
+                     "no data" if any(x.startswith("no option chain") for x in res["reasons"]) else "skipped"}
+    with path.open("a", newline="", encoding="utf-8") as fh:
+        w = csv.DictWriter(fh, fieldnames=LOG_COLUMNS)
+        if new:
+            w.writeheader()
+        w.writerow({k: row.get(k, "") for k in LOG_COLUMNS})
+    return path
+
+
+def _quote(ch, expiry, typ, strike):
+    rows = ((ch.get("chains") or {}).get(expiry) or {}).get("calls" if typ == "C" else "puts") or []
+    return next((r for r in rows if abs(r["strike"] - float(strike)) < 1e-6), None)
+
+
+def settle(row, bars, today):
+    """open -> stopped / time / expired from the underlying's daily closes after the session (exit on a close past the stop)."""
+    sess, stop = row.get("session") or row["logged"][:10], float(row["u_stop"])
+    after = [b for b in bars if b[0] > sess]
+    for i, b in enumerate(after, 1):
+        if (row["side"] == "long" and b[4] < stop) or (row["side"] == "short" and b[4] > stop):
+            return "stopped", b[0]
+        if i >= int(float(row.get("hold_days") or 10)):
+            return "time", b[0]
+    if row.get("expiry") and today.isoformat() >= row["expiry"]:
+        return "expired", row["expiry"]
+    return "open", None
+
+
+def mark(out_dir, chain_fn=None, bars_fn=None, today=None):
+    """Re-price open proposals at the bid (the firm's mark) and mid; close them on the plan's exit. Returns a text summary."""
+    path = Path(out_dir) / "options.csv"
+    if not path.exists():
+        return "No options.csv yet: nothing to mark."
+    from . import data
+    chain_fn, bars_fn, today = chain_fn or chain, bars_fn or data.daily_bars, today or date.today()
+    rows = list(csv.DictReader(path.open(encoding="utf-8")))
+    lines, cache = [], {}
+    for r in rows:
+        if r.get("status") != "open":
+            continue
+        sym = r["symbol"]
+        try:
+            status, when = settle(r, bars_fn(sym, 60), today)
+        except Exception as e:
+            lines.append(f"- {sym}: prices unavailable ({str(e)[:80]})")
+            continue
+        exp_d = date.fromisoformat(r["expiry"])
+        key = r["vehicle"]
+        if key not in cache:
+            dte = (exp_d - today).days
+            cache[key] = chain_fn(key, max(dte - 1, 0), dte + 1)
+        q = _quote(cache[key], r["expiry"], r["type"], r["strike"])
+        n = int(float(r["contracts"] or 0))
+        if q and n:
+            r["bid_now"], r["mid_now"] = q["bid"], round((q["bid"] + q["ask"]) / 2, 4) if q["ask"] else q["bid"]
+            r["pnl_bid"] = round((q["bid"] - float(r["ask"])) * 100 * n, 2)
+            if r.get("pro_short"):
+                qs = _quote(cache[key], r["expiry"], r["type"], r["pro_short"])
+                if qs:
+                    val = q["bid"] - qs["ask"]
+                    r["pro_value_now"] = round(val, 4)
+                    r["pro_pnl"] = round((val - float(r["pro_debit"])) * 100 * int(float(r["pro_contracts"] or 0)), 2)
+        r["marked"] = today.isoformat()
+        if status != "open":
+            r["status"] = f"{status} {when}"
+        lines.append(f"- {sym} {r['vehicle']} {r['expiry']} {float(r['strike']):g}{r['type']} x{n}: bid {r.get('bid_now') or 'n/a'} "
+                     f"-> P/L at bid ${r.get('pnl_bid') or 'n/a'}" + (f" (Pro spread ${r['pro_pnl']})" if r.get("pro_pnl") not in (None, "") else "")
+                     + (f" · CLOSED: {r['status']}" if status != "open" else ""))
+    with path.open("w", newline="", encoding="utf-8") as fh:
+        w = csv.DictWriter(fh, fieldnames=LOG_COLUMNS)
+        w.writeheader()
+        for r in rows:
+            w.writerow({k: r.get(k, "") for k in LOG_COLUMNS})
+    closed = [r for r in rows if r.get("status", "").split(" ")[0] in ("stopped", "time", "expired") and r.get("pnl_bid") not in ("", None)]
+    tot = sum(float(r["pnl_bid"]) for r in closed)
+    pro = sum(float(r["pro_pnl"]) for r in closed if r.get("pro_pnl") not in ("", None))
+    head = (f"Options log: {sum(r.get('status') == 'open' for r in rows)} open, {len(closed)} closed "
+            f"(P/L at bid ${tot:,.0f}; Pro spreads ${pro:,.0f}), {sum(r.get('status') == 'skipped' for r in rows)} skipped.")
+    return head + ("\n" + "\n".join(lines) if lines else "")
+
+
+def run(plan, out_dir, room=None, open_premium=0.0, f=None, atr=None, earnings=None, playbook_tag="", session=None, chain_fn=None):
+    """Fetch the chain, translate, log. Used by the CLI and by a GO run."""
+    v, _ = vehicle(plan.get("symbol", ""))
+    hold = int(plan.get("hold_days") or _env("GD_HOLD_DAYS", 10))
+    lo = max(int(_env("GD_OPT_MIN_DTE", 30)), 2 * _cal_days(hold))
+    ch = (chain_fn or chain)(v, lo, lo + 60) if v else None
+    res = translate(plan, ch, room=room, open_premium=open_premium, f=f, atr=atr, earnings=earnings, playbook_tag=playbook_tag)
+    log(Path(out_dir) / "options.csv", res, session)
+    return res
+
+
+def options_cli(args):
+    """`options SYM ...`: use the newest logged map (if under 7 days old) for the regime gate, look up earnings, translate, log."""
+    from . import data, market
+    sym = args.symbol.upper()
+    log_ = market.latest(args.out, sym, date.today().isoformat())
+    f = (log_ or {}).get("features") if (log_ or {}).get("use") else None
+    atr = (log_ or {}).get("atr") or (f or {}).get("atr")
+    earn = None
+    if not data.is_crypto(sym) and sym not in ("SPX", "SPXW", "XSP", "NDX", "RUT", "DJI", "VIX"):
+        earn = (data.next_earnings(sym) or {}).get("next")
+    src = args.source or "manual"
+    tag = "A" if src.lower().startswith("playbook a") else ""
+    plan = {"symbol": sym, "side": args.side, "entry": args.entry, "stop": args.stop, "target": args.target,
+            "hold_days": args.hold, "source": src}
+    res = run(plan, args.out, room=args.room, open_premium=args.open_premium, f=f, atr=atr, earnings=earn, playbook_tag=tag,
+              session=(log_ or {}).get("session"))
+    head = f"Map: {sym} {(log_ or {}).get('session', 'none logged in the last 7 days')} · earnings: {earn or 'none found / n/a'}"
+    return head + "\n" + text(res) + f"\nLogged: {Path(args.out) / 'options.csv'}"

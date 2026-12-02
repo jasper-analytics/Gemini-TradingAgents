@@ -256,6 +256,12 @@ def daily(llm, session, out_dir="reports", time_et="16:00", symbols=None, now=No
     out += ["", "## Market backdrop", market.text(b)]
     out += ["", f"Reader cost today: ${spent() - cost0:.2f} (list price, budget ${budget:g})"]
     wtxt = (watch_fn or _watch)(out_dir)
+    if (Path(out_dir) / "options.csv").exists() and watch_fn is None:   # prop options ideas: re-price at the bid
+        try:
+            from .optrade import mark
+            wtxt += "\n\n" + mark(out_dir)
+        except Exception as e:
+            wtxt += f"\n\n(options not marked: {str(e)[:160]})"
     try:
         rpath = report.write(out_dir, session, infos, wtxt, b, skipped)
         out += [f"Report: {rpath}  (open it in your browser)"]
@@ -304,6 +310,12 @@ def rebuild(session, out_dir="reports", bars_fn=None, watch_fn=None):
     if not infos:
         return f"No logged maps up to 7 days before {session} in {out_dir}/maps/."
     wtxt = (watch_fn or _watch)(out_dir)
+    if (Path(out_dir) / "options.csv").exists() and watch_fn is None:   # prop options ideas: re-price at the bid
+        try:
+            from .optrade import mark
+            wtxt += "\n\n" + mark(out_dir)
+        except Exception as e:
+            wtxt += f"\n\n(options not marked: {str(e)[:160]})"
     p = report.write(out_dir, session, infos, wtxt, market.backdrop(out_dir, session))
     return f"Report rebuilt from {len(infos)} logged map(s), no model calls: {p}"
 

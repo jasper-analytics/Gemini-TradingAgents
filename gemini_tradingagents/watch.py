@@ -225,6 +225,9 @@ def check(st, bars, run=run_strategy, today=None, now=None, vix_closes=None):
         if fl is not None and vs not in ("rising", "spike") and any(b[3] <= fl + 0.25 * a and b[4] > fl for b in since_run):
             lines.append(f"  PLAYBOOK B: a low tapped the floor {fl:g} and closed above it, vol {vs}")
             trig.append(f"playbook B shelf tap at {fl:g}")
+            if closes:
+                lines.append(f"    options idea (observe): gemini-tradingagents options {sym} --side long --entry {closes[-1]:.2f} "
+                             f"--stop {fl - 0.25 * a:.2f} --source \"playbook B\"")
         if pit is not None and vs == "curl down" and lo is not None and lo <= pit + 0.25 * a:
             lines.append(f"  PLAYBOOK A: price reached the -GEX pit {pit:g} and the VIX is curling down")
             trig.append(f"playbook A pit reversal setup at {pit:g}")
