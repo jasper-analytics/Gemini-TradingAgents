@@ -2,7 +2,7 @@ import os
 
 import pytest
 
-from gemini_tradingagents import data
+from gemini_tradingagents import data, optrade
 
 
 @pytest.fixture(autouse=True)
@@ -16,3 +16,5 @@ def _offline(monkeypatch):
     def no_vix():
         raise RuntimeError("no network in tests")
     monkeypatch.setattr(data, "vix_bars", no_vix)
+    # a GO in a desk test runs the options translator: never let it fetch a real option chain
+    monkeypatch.setattr(optrade, "chain", lambda *a, **k: {"error": "no network in tests"})
