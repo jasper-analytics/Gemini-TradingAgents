@@ -136,10 +136,14 @@ def _block(name, rows, ratio, budget, cap):
     sh, lv, fx = [r["r"] for r in rows], [r["r_live"] for r in rows], [r["r_fixed"] for r in rows]
     crush = sum(r["iv_exit"] - r["iv_entry"] for r in rows) / n
     fit = sum(r["risk"] <= budget and r["premium"] <= cap for r in rows)
+    fit500 = sum(r["risk"] <= 500 and r["premium"] <= cap for r in rows)
+    risks = sorted(r["risk"] for r in rows)
+    med = risks[n // 2]
     head = f"{name}" + (f" (IV = VIX x {ratio:.2f})" if ratio else "")
     return (f"{head}: {n} trades\n"
             f"    shares:            win {sum(x > 0 for x in sh) / n:.0%} · avg {sum(sh) / n:+.2f}R · profit factor {_fmt_pf(_pf(sh))}\n"
             f"    calls (IV moves):  win {sum(x > 0 for x in lv) / n:.0%} · avg {sum(lv) / n:+.2f}R · profit factor {_fmt_pf(_pf(lv))}\n"
             f"    calls (IV fixed):  win {sum(x > 0 for x in fx) / n:.0%} · avg {sum(fx) / n:+.2f}R · profit factor {_fmt_pf(_pf(fx))}\n"
             f"    avg IV change entry->exit {crush * 100:+.1f} points; avg premium ${sum(r['premium'] for r in rows) / n:,.0f}; "
-            f"1 contract fits $250 risk and the $2,100 cap in {fit}/{n} (at that time's prices)")
+            f"1 contract fits $250 risk and the $2,100 cap in {fit}/{n} (at that time's prices)\n"
+            f"    risk per contract: median ${med:,.0f} (range ${risks[0]:,.0f}-${risks[-1]:,.0f}); fits at $500 risk in {fit500}/{n}")
