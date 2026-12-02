@@ -361,6 +361,19 @@ def translate(plan, ch, today=None, room=None, open_premium=0.0, f=None, atr=Non
                               + fit_hint(c, budget, e_u, s_u, scale, out["hold_days"], side))
         out["contract"] = {**c, "type": typ, "contracts": 0}
         return out
+    rw = reward(c, call, e_u, t_u, scale, days)
+    min_r = _env("GD_MIN_REWARD_RISK", 1.5)
+    if rw is None:
+        chk("reward", True, "no target given: reward unchecked")
+    else:
+        c["gain_at_target"], c["reward_r"] = rw, round(rw / loss, 2)
+        chk("reward", c["reward_r"] >= min_r, f"about ${rw:,.0f} if it reaches {float(t_u):g} in {days // 2} days "
+            f"(bought at the ask, sold at the bid) = {c['reward_r']}x the ${loss:,.0f} risk; minimum {min_r:g}x")
+        if c["reward_r"] < min_r:
+            out["reasons"].append(f"reward {c['reward_r']}x is under the {min_r:g}x minimum: the target is too close for "
+                                  "the option's cost")
+            out["contract"] = {**c, "type": typ, "contracts": 0}
+            return out
     cap = 0.7 * room - float(open_premium or 0)
     while n >= 1 and n * c["ask"] * 100 > cap:
         n -= 1
@@ -375,6 +388,19 @@ def translate(plan, ch, today=None, room=None, open_premium=0.0, f=None, atr=Non
     out["verdict"] = "PROPOSE"
     out["pro"] = pro_spread(rows, c, call, t_u, scale, spot=spot, dte=dte, move=move, budget=out["budget"])
     return out
+
+
+def reward(c, call, e_u, t_u, scale, days):
+    """Dollars per contract if the underlying reaches the target in half the hold: the model's value change (same IV)
+    minus the bid/ask paid on the round trip. None without a target or IV."""
+    if t_u is None or not c.get("iv"):
+        return None
+    left = max((c.get("dte") or 30) - days / 2, 1)
+    now = greeks(e_u * scale, c["strike"], c.get("dte") or 30, c["iv"], call)
+    then = greeks(float(t_u) * scale, c["strike"], left, c["iv"], call)
+    if not (now and then):
+        return None
+    return round((then["price"] - now["price"] - (c["ask"] - c["bid"])) * 100, 2)
 
 
 def fit_hint(c, budget, e_u, s_u, scale, hold, side):
@@ -446,7 +472,8 @@ def text(res):
         lines.append("\nNo options trade: " + "; ".join(res["reasons"]))
     if res.get("chain_note"):
         lines.append(f"\n({res['chain_note']})")
-    lines.append("\nObserve mode: logged to options.csv, never ordered. Not financial advice.")
+    lines.append("\nObserve mode: " + ("dry run, not logged" if res.get("dry") else "logged to options.csv")
+                 + ", never ordered. Not financial advice.")
     return "\n".join(lines)
 
 
@@ -547,14 +574,17 @@ def mark(out_dir, chain_fn=None, bars_fn=None, today=None):
     return head + ("\n" + "\n".join(lines) if lines else "")
 
 
-def run(plan, out_dir, room=None, open_premium=0.0, f=None, atr=None, earnings=None, playbook_tag="", session=None, chain_fn=None):
+def run(plan, out_dir, room=None, open_premium=0.0, f=None, atr=None, earnings=None, playbook_tag="", session=None, chain_fn=None,
+        dry=False):
     """Fetch the chain, translate, log. Used by the CLI and by a GO run."""
     v, _ = vehicle(plan.get("symbol", ""))
     hold = int(plan.get("hold_days") or _env("GD_HOLD_DAYS", 10))
     lo = max(int(_env("GD_OPT_MIN_DTE", 30)), 2 * _cal_days(hold))
     ch = (chain_fn or chain)(v, lo, lo + 60) if v else None
     res = translate(plan, ch, room=room, open_premium=open_premium, f=f, atr=atr, earnings=earnings, playbook_tag=playbook_tag)
-    log(Path(out_dir) / "options.csv", res, session)
+    if not dry:
+        log(Path(out_dir) / "options.csv", res, session)
+    res["dry"] = dry
     return res
 
 
@@ -573,6 +603,7 @@ def options_cli(args):
     plan = {"symbol": sym, "side": args.side, "entry": args.entry, "stop": args.stop, "target": args.target,
             "hold_days": args.hold, "source": src}
     res = run(plan, args.out, room=args.room, open_premium=args.open_premium, f=f, atr=atr, earnings=earn, playbook_tag=tag,
-              session=(log_ or {}).get("session"))
+              session=(log_ or {}).get("session"), dry=getattr(args, "dry", False))
     head = f"Map: {sym} {(log_ or {}).get('session', 'none logged in the last 7 days')} · earnings: {earn or 'none found / n/a'}"
-    return head + "\n" + text(res) + f"\nLogged: {Path(args.out) / 'options.csv'}"
+    tail = "Dry run: not logged." if res.get("dry") else f"Logged: {Path(args.out) / 'options.csv'}"
+    return head + "\n" + text(res) + "\n" + tail

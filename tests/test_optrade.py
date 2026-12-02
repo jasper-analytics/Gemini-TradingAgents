@@ -148,3 +148,16 @@ def test_sized_on_sideways_cost_and_fit_hint():
     r = optrade.translate({**plan, "stop": 7385.0, "hold_days": 5}, ch, today=TODAY, room=3000)
     assert r["verdict"] == "PROPOSE", r["reasons"]
     assert r["contract"]["loss_per_contract"] <= 250 and r["contract"]["premium_total"] <= 2100
+
+
+def test_reward_check_and_dry_run(tmp_path):
+    plan = {"symbol": "SPX", "side": "long", "entry": 7400.0, "stop": 7385.0, "target": 7500.0, "hold_days": 5}
+    ch = fake_chain(spot=740.0, iv=0.17, oi=0, spread=0.27, expiries=("2027-01-15", "2027-02-19"))
+    r = optrade.translate(plan, ch, today=TODAY, room=3000)
+    assert r["verdict"] == "PROPOSE" and r["contract"]["reward_r"] >= 1.5
+    close = optrade.translate({**plan, "target": 7415.0}, ch, today=TODAY, room=3000)
+    assert close["verdict"] == "SKIP" and "under the 1.5x minimum" in close["reasons"][0]
+    none = optrade.translate({**plan, "target": None}, ch, today=TODAY, room=3000)
+    assert none["verdict"] == "PROPOSE" and "reward unchecked" in optrade.text(none)
+    res = optrade.run(plan, tmp_path, room=3000, chain_fn=lambda v, lo, hi: ch, dry=True)
+    assert not (tmp_path / "options.csv").exists() and "dry run, not logged" in optrade.text(res)

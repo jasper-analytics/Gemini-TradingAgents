@@ -190,6 +190,7 @@ def main(argv=None):
     op.add_argument("--room", type=float, help="drawdown room left in USD (default GD_PROP_ROOM, 3000)")
     op.add_argument("--open-premium", type=float, default=0.0, help="premium already held overnight, USD")
     op.add_argument("--source", default="manual", help="where the idea came from, e.g. 'playbook B'")
+    op.add_argument("--dry", action="store_true", help="show the translation without logging it to options.csv")
     sub.add_parser("options-mark", help="re-price open options ideas in options.csv at the bid and settle them on their exit")
     args = ap.parse_args(argv)
     if args.cmd == "options":
