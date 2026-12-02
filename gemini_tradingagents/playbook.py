@@ -220,12 +220,19 @@ def read(f, vol, cand, bars=None, atr=None):
     sl = f.get("shelf_life") or {}
     shelf_fades = False
     if long_:
+        said = set()
         for name in ("floor", "king"):
             x = sl.get(name)
             if x and x["expiring"] and abs(x["strike"] - f["spot"]) <= 2 * atr:
                 shelf_fades = True
+                if x["strike"] in said:  # floor and King at one strike: one warning, both codes
+                    out.setdefault("warning_codes", []).append(f"{name}_expiring")
+                    continue
+                said.add(x["strike"])
+                other = sl.get("king") if name == "floor" else None
+                who = "floor and King" if other and other["expiring"] and other["strike"] == x["strike"] else name
                 fa = f.get("floor_after_front")
-                _w(out, f"{name}_expiring", f"{name} {x['strike']:g} is mostly front-week GEX ({x['after_front_k']:,.0f}K after "
+                _w(out, f"{name}_expiring", f"{who} {x['strike']:g} is mostly front-week GEX ({x['after_front_k']:,.0f}K after "
                    f"this week's expiries): it supports only until then; floor after: {'none' if fa is None else format(fa, 'g')}")
         fl = f.get("floor")
         if tag == "B shelf drift" and fl is not None and f["spot"] - fl > 0.5 * atr:

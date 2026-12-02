@@ -220,8 +220,12 @@ def text(f):
         if v:
             lines.append(f"VEX {name} layer in zone: below spot {v['below']} ({v['below_k']:,.0f}K), above {v['above']} ({v['above_k']:,.0f}K)")
     sl = f.get("shelf_life") or {}
-    ex = [f"{name} {x['strike']:g} ({x['front_k']:,.0f}K of it in the front week; {x['after_front_k']:,.0f}K after)"
-          for name, x in sl.items() if x and x["expiring"]]
+    by = {}  # one entry per strike: "floor and King 350 (...)" when the floor and King are the same strike
+    for name, x in sl.items():
+        if x and x["expiring"]:
+            by.setdefault(x["strike"], ([], x))[0].append("King" if name == "king" else name)
+    ex = [f"{' and '.join(names)} {k:g} ({x['front_k']:,.0f}K of it in the front week; {x['after_front_k']:,.0f}K after)"
+          for k, (names, x) in by.items()]
     if ex:
         fa = f.get("floor_after_front")
         lines.append("Shelf life: mostly front-week, so it fades after this week's expiries: " + "; ".join(ex)

@@ -131,3 +131,18 @@ def test_shelf_life_front_week_floor_and_tier_caps():
     r = playbook.read(f2, vol("falling"), {**DIP, "entry": 100.0, "stop": 98.5})
     assert r["playbook"] == "B shelf drift" and "floor_expiring" in r["warning_codes"] and "not_at_shelf" in r["warning_codes"]
     assert r["reward_r"] == 2.67 and r["size_tier"] == "standard"        # room enough, but no aggressive tier on a fading shelf
+
+
+def test_floor_and_king_at_one_strike_warn_once():
+    # AAPL 2026-12-02: 350 was both the floor and the King, and both lived in the front week
+    f = feats()
+    g = copy.deepcopy(f)
+    life = {"strike": 99.0, "front_k": 900.0, "after_front_k": -300.0, "expiring": True}
+    g["floor"] = 99.0
+    g["shelf_life"] = {"floor": dict(life), "king": dict(life), "ceiling": None}
+    r = playbook.read(g, vol("falling"), {**DIP, "stop": 96.0})
+    shelf = [w for w in r["warnings"] if "front-week" in w]
+    assert len(shelf) == 1 and shelf[0].startswith("floor and King 99 ")
+    assert "floor_expiring" in r["warning_codes"] and "king_expiring" in r["warning_codes"]
+    line = [x for x in gexmap.text(g).splitlines() if x.startswith("Shelf life")][0]
+    assert line.count("99 (") == 1 and "floor and King 99 (900K" in line
