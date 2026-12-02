@@ -177,16 +177,26 @@ def run_map_info(llm, sym, paths, as_of=None, out_dir="reports", bars=None, vix_
                   "log": str(d / f"{session}.md"), "paths": pfile, "cur": cur, "bars": bars}
 
 
+def heatmap_dirs(out_dir):
+    """Where screenshots are looked for: GD_HEATMAP_DIR if set, else <out_dir>/heatmaps, then <out_dir> itself."""
+    first = os.environ.get("GD_HEATMAP_DIR") or str(Path(out_dir) / "heatmaps")
+    return [Path(first).expanduser(), Path(out_dir)]
+
+
 def find_pairs(out_dir):
-    """{SYMBOL: [gex file, vex file]} from screenshots named <symbol>-gex.<ext> and <symbol>-vex.<ext> in out_dir."""
+    """{SYMBOL: [gex file, vex file]} from screenshots named <symbol>-gex.<ext> and <symbol>-vex.<ext>, looked for in
+    the heatmaps folder first, then in out_dir; a ticker found in the heatmaps folder wins."""
     out = {}
-    for p in sorted(Path(out_dir).glob("*-gex.*")):
-        if p.suffix.lower() not in (".png", ".jpg", ".jpeg", ".webp"):
+    for d in reversed(heatmap_dirs(out_dir)):   # out_dir first, so the heatmaps folder overwrites it
+        if not d.is_dir():
             continue
-        sym = p.name[:-len("-gex" + p.suffix)]
-        v = next((q for q in Path(out_dir).glob(f"{sym}-vex.*") if q.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp")), None)
-        if v:
-            out[sym.upper()] = [str(p), str(v)]
+        for p in sorted(d.glob("*-gex.*")):
+            if p.suffix.lower() not in (".png", ".jpg", ".jpeg", ".webp"):
+                continue
+            sym = p.name[:-len("-gex" + p.suffix)]
+            v = next((q for q in d.glob(f"{sym}-vex.*") if q.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp")), None)
+            if v:
+                out[sym.upper()] = [str(p), str(v)]
     return out
 
 
@@ -203,7 +213,7 @@ def daily(llm, session, out_dir="reports", time_et="16:00", symbols=None, now=No
     if symbols:
         pairs = {s: p for s, p in pairs.items() if s in {x.upper() for x in symbols}}
     if not pairs:
-        return f"No screenshot pairs found in {out_dir}/ (name them <ticker>-gex.webp and <ticker>-vex.webp)."
+        return f"No screenshot pairs found in {' or '.join(str(d) + '/' for d in heatmap_dirs(out_dir))} (name them <ticker>-gex.webp and <ticker>-vex.webp)."
     max_age = float(os.environ.get("GD_DAILY_MAX_AGE_HOURS") or 20) * 3600
     budget = float(os.environ.get("GD_DAILY_BUDGET") or 10)
     workers = max(1, int(float(os.environ.get("GD_DAILY_WORKERS") or 4)))

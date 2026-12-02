@@ -73,3 +73,20 @@ def test_daily_maps_fresh_pairs_skips_stale_and_runs_watch(tmp_path):
     assert calls == [("QQQ", "2026-12-01 16:00 ET")]
     assert "## SPX: SKIPPED, spx-gex.png not updated" in out and "## QQQ: long gamma · King 100" in out
     assert "660: GROWING" in out and "## Market backdrop" in out and out.rstrip().endswith("WATCH OK")
+
+
+def test_find_pairs_prefers_the_heatmaps_folder(tmp_path, monkeypatch):
+    monkeypatch.delenv("GD_HEATMAP_DIR", raising=False)
+    h = tmp_path / "heatmaps"
+    h.mkdir()
+    for d, sym in ((tmp_path, "spx"), (tmp_path, "aapl"), (h, "aapl"), (h, "qqq")):
+        (d / f"{sym}-gex.webp").write_bytes(b"x")
+        (d / f"{sym}-vex.webp").write_bytes(b"x")
+    pairs = maps.find_pairs(tmp_path)
+    assert set(pairs) == {"SPX", "AAPL", "QQQ"} and "heatmaps" in pairs["AAPL"][0] and "heatmaps" not in pairs["SPX"][0]
+    other = tmp_path / "elsewhere"
+    other.mkdir()
+    (other / "nvda-gex.png").write_bytes(b"x")
+    (other / "nvda-vex.png").write_bytes(b"x")
+    monkeypatch.setenv("GD_HEATMAP_DIR", str(other))
+    assert set(maps.find_pairs(tmp_path)) == {"SPX", "AAPL", "NVDA"}
