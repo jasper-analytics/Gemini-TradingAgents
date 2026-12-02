@@ -130,3 +130,21 @@ def test_monthly_preferred_and_unreported_oi():
     assert "OI not reported" in r["checks"][-2]["detail"] or "OI not reported" in optrade.text(r)
     r = optrade.translate(plan, fake_chain(spot=740.0, iv=0.15, oi=0, spread=3.0), today=TODAY, room=3000)
     assert r["verdict"] == "SKIP" and "fails liquidity" in r["reasons"][0] and "%" in r["reasons"][0]
+
+
+def test_sized_on_sideways_cost_and_fit_hint():
+    # XSP Dec 2: a 30-point SPX stop risked $378, and going nowhere for 14 days cost $369: both over $250
+    plan = {"symbol": "SPX", "side": "long", "entry": 7400.0, "stop": 7370.0, "hold_days": 10}
+    ch = fake_chain(spot=740.0, iv=0.17, oi=0, spread=0.32, expiries=("2027-01-15", "2027-02-19"))
+    r = optrade.translate(plan, ch, today=TODAY, room=3000, f=None, atr=None)
+    assert r["verdict"] == "SKIP"
+    c = r["contract"]
+    assert c["loss_per_contract"] == max(c["loss_at_stop"], c["sideways_loss"]) > 250
+    assert "worse of stop and sideways" in r["reasons"][0] and "fits only with a hold of" in r["reasons"][0]
+    # a sideways cost over budget blocks even a tight stop
+    r = optrade.translate({**plan, "stop": 7398.0}, ch, today=TODAY, room=3000)
+    assert r["verdict"] == "SKIP" and r["contract"]["sideways_loss"] > 250
+    # a shorter hold fits, and the later monthly (slower decay) is tried when the first fails
+    r = optrade.translate({**plan, "stop": 7385.0, "hold_days": 5}, ch, today=TODAY, room=3000)
+    assert r["verdict"] == "PROPOSE", r["reasons"]
+    assert r["contract"]["loss_per_contract"] <= 250 and r["contract"]["premium_total"] <= 2100

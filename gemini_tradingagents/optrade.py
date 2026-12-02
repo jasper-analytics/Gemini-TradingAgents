@@ -250,7 +250,7 @@ def pick_contract(rows, spot, dte, call):
         cands.append(c)
     cands.sort(key=lambda c: abs(c["delta"] - 0.6))
     liquid = [c for c in cands if c["liquid"]]
-    return (liquid[0] if liquid else None), (cands[0] if cands else None)
+    return (liquid[0] if liquid else None), (cands[0] if cands else None), liquid
 
 
 def translate(plan, ch, today=None, room=None, open_premium=0.0, f=None, atr=None, earnings=None, playbook_tag="", wl=None):
@@ -295,17 +295,44 @@ def translate(plan, ch, today=None, room=None, open_premium=0.0, f=None, atr=Non
     out.update(u_entry=e_u, u_stop=s_u, u_target=t_u)
     king_exp = ((f or {}).get("king") or {}).get("expiry")
     exp, why = pick_expiry(list(ch["chains"]), today, out["hold_days"], earnings, king_exp)
-    chk("expiry", exp is not None, f"{exp} ({(date.fromisoformat(exp) - today).days} days)" if exp else why)
+    nxt = [e for e in sorted(ch["chains"]) if exp and e > exp and is_monthly(e)][:1]
+    chk("expiry", exp is not None, (f"{exp} ({(date.fromisoformat(exp) - today).days} days)"
+                                    + (f"; {nxt[0]} also tried if it does not fit" if nxt else "")) if exp else why)
     if not exp:
         out["reasons"].append(why)
         return out
-    dte = (date.fromisoformat(exp) - today).days
     call = side == "long"
-    rows = ch["chains"][exp]["calls" if call else "puts"]
-    best, any_ = pick_contract(rows, spot, dte, call)
-    if not best:
+    typ = "C" if call else "P"
+    move = abs(e_u - s_u) * scale
+    days = _cal_days(out["hold_days"])
+    budget = out["budget"]
+
+    def cost(c):
+        """Worse of: the loss if the underlying closes at the stop (delta x move + the bid/ask lost at the fill + decay until
+        the stop, half the hold on average) and the loss if it goes nowhere for the whole hold (bid/ask + full decay)."""
+        spr = c["ask"] - c["bid"]
+        c["loss_at_stop"] = round((c["delta"] * move + spr + c["theta_day"] * days / 2) * 100, 2)
+        c["sideways_loss"] = round((spr + c["theta_day"] * days) * 100, 2)
+        c["loss_per_contract"] = max(c["loss_at_stop"], c["sideways_loss"])
+        return c["loss_per_contract"]
+
+    # the chosen expiry first; then the next monthly (slower daily decay); within each, delta nearest 0.6 first, then 0.7
+    exps = [exp] + [e for e in sorted(ch["chains"]) if e > exp and is_monthly(e)][:1]
+    tried, first_any, first_best = [], None, None
+    for e in exps:
+        rows_e = ch["chains"][e]["calls" if call else "puts"]
+        d_e = (date.fromisoformat(e) - today).days
+        best_e, any_e, liquid_e = pick_contract(rows_e, spot, d_e, call)
+        first_any = first_any or (any_e and {**any_e, "expiry": e})
+        for c in liquid_e:                      # already nearest-0.6 first, so 0.7 comes after 0.55-0.65
+            cost(c)
+            c["expiry"], c["dte"] = e, d_e
+            tried.append(c)
+        first_best = first_best or (best_e and {**best_e, "expiry": e})
+    if not tried:
+        any_ = first_any
         if any_:
-            why = (f"{exp} {any_['strike']:g}{'C' if call else 'P'} (delta {any_['delta']}) fails liquidity: "
+            why = (f"{any_['expiry']} {any_['strike']:g}{typ} (delta {any_['delta']}) fails liquidity: "
                    f"spread {format(any_['spread_pct'], '.1%') if any_['spread_pct'] is not None else 'n/a'} of mid (max "
                    f"{_env('GD_OPT_MAX_SPREAD', 0.05):.0%}), open interest {any_.get('oi')} (min {_env('GD_OPT_MIN_OI', 500):.0f})")
         else:
@@ -313,23 +340,26 @@ def translate(plan, ch, today=None, room=None, open_premium=0.0, f=None, atr=Non
         chk("contract", False, why)
         out["reasons"].append(why)
         return out
-    c = best
-    move = abs(e_u - s_u) * scale
-    # loss at the stop, as the firm marks it: delta x the move to the stop + the bid/ask paid at once + decay until the
-    # stop is hit (half the hold on average). A trade that goes nowhere instead loses the spread + the full hold's decay.
-    days = _cal_days(out["hold_days"])
-    loss = (c["delta"] * move + (c["ask"] - c["bid"]) + c["theta_day"] * days / 2) * 100
-    c["loss_per_contract"] = round(loss, 2)
-    c["sideways_loss"] = round(((c["ask"] - c["bid"]) + c["theta_day"] * days) * 100, 2)
-    chk("contract", True, f"{exp} {c['strike']:g}{'C' if call else 'P'} · delta {c['delta']} · bid {c['bid']:g} / ask {c['ask']:g} "
-        f"(spread {c['spread_pct']:.1%}) · OI {c.get('oi') or 'n/a'}{' (' + c['oi_note'] + ')' if c.get('oi_note') else ''} · IV {c.get('iv', 0):.0%}")
-    n = int(out["budget"] // loss) if loss > 0 else 0
-    chk("risk", n >= 1, f"one contract loses about ${loss:,.0f} at the stop {s_u:g} (move {move:.2f} x delta, spread, "
-        f"{days // 2} days of decay); a trade that goes nowhere for {days} days loses about ${c['sideways_loss']:,.0f}; budget ${out['budget']:,.0f} = room ${room:,.0f} / 12")
+    cap0 = 0.7 * room - float(open_premium or 0)
+    fits = [c for c in tried if c["loss_per_contract"] <= budget and c["ask"] * 100 <= cap0]
+    c = fits[0] if fits else min(tried, key=lambda c: c["loss_per_contract"])
+    exp, dte = c["expiry"], c["dte"]
+    rows = ch["chains"][exp]["calls" if call else "puts"]
+    loss = c["loss_per_contract"]
+    t0 = tried[0]
+    alt = "" if c is t0 else (f" (first choice {t0['expiry']} {t0['strike']:g}{typ}: risk ${t0['loss_per_contract']:,.0f}, "
+                              f"premium ${t0['ask'] * 100:,.0f})")
+    chk("contract", True, f"{exp} {c['strike']:g}{typ} · delta {c['delta']} · bid {c['bid']:g} / ask {c['ask']:g} "
+        f"(spread {c['spread_pct']:.1%}) · OI {c.get('oi') or 'n/a'}{' (' + c['oi_note'] + ')' if c.get('oi_note') else ''} · "
+        f"IV {c.get('iv', 0):.0%}{alt}")
+    n = int(budget // loss) if loss > 0 else 0
+    chk("risk", n >= 1, f"one contract: about ${c['loss_at_stop']:,.0f} if it closes at the stop {s_u:g} (move {move:.2f} x delta, "
+        f"spread, {days // 2} days of decay), about ${c['sideways_loss']:,.0f} if it goes nowhere for {days} days; "
+        f"sized on the worse, ${loss:,.0f}, vs budget ${budget:,.0f} = room ${room:,.0f} / 12")
     if n < 1:
-        out["reasons"].append(f"one contract risks ${loss:,.0f} at the stop, over the ${out['budget']:,.0f} budget: "
-                              "needs a tighter stop at a map level, or skip")
-        out["contract"] = {**c, "expiry": exp, "type": "C" if call else "P", "contracts": 0}
+        out["reasons"].append(f"one contract risks ${loss:,.0f} (the worse of stop and sideways), over the ${budget:,.0f} budget"
+                              + fit_hint(c, budget, e_u, s_u, scale, out["hold_days"], side))
+        out["contract"] = {**c, "type": typ, "contracts": 0}
         return out
     cap = 0.7 * room - float(open_premium or 0)
     while n >= 1 and n * c["ask"] * 100 > cap:
@@ -338,13 +368,35 @@ def translate(plan, ch, today=None, room=None, open_premium=0.0, f=None, atr=Non
         f"vs 70% of room ${0.7 * room:,.0f}")
     if n < 1:
         out["reasons"].append(f"one contract costs ${c['ask'] * 100:,.0f}: over the overnight cap left (${cap:,.0f})")
-        out["contract"] = {**c, "expiry": exp, "type": "C" if call else "P", "contracts": 0}
+        out["contract"] = {**c, "type": typ, "contracts": 0}
         return out
-    out["contract"] = {**c, "expiry": exp, "type": "C" if call else "P", "contracts": n,
+    out["contract"] = {**c, "type": typ, "contracts": n,
                        "premium_total": round(n * c["ask"] * 100, 2), "risk_total": round(n * loss, 2)}
     out["verdict"] = "PROPOSE"
     out["pro"] = pro_spread(rows, c, call, t_u, scale, spot=spot, dte=dte, move=move, budget=out["budget"])
     return out
+
+
+def fit_hint(c, budget, e_u, s_u, scale, hold, side):
+    """What would fit one contract in the budget: the widest stop at this hold, or the longest hold and its stop."""
+    b, spr, th, d = budget / 100, c["ask"] - c["bid"], c["theta_day"], c["delta"]
+    sgn = -1 if side == "long" else 1
+
+    def stop_for(h):
+        m = (b - spr - th * _cal_days(h) / 2) / d if d else -1
+        return None if m <= 0 else e_u + sgn * m / scale
+
+    def fits_sideways(h):
+        return spr + th * _cal_days(h) <= b
+
+    if fits_sideways(hold) and stop_for(hold) is not None:
+        return f": it fits with a stop at {stop_for(hold):.2f} or closer (now {s_u:g})"
+    h = hold
+    while h > 1 and not (fits_sideways(h) and stop_for(h) is not None):
+        h -= 1
+    if fits_sideways(h) and stop_for(h) is not None:
+        return f": it fits only with a hold of {h} trading days or less and a stop at {stop_for(h):.2f} or closer"
+    return ": even a 1-day hold with a stop at the entry does not fit (spread + decay alone exceed it)"
 
 
 def pro_spread(rows, long_leg, call, target_u, scale, spot=None, dte=None, move=None, budget=None):
@@ -381,8 +433,9 @@ def text(res):
     c = res.get("contract")
     if res["verdict"] == "PROPOSE" and c:
         lines.append(f"\nBuy {c['contracts']} x {res['vehicle']} {c['expiry']} {c['strike']:g}{c['type']} at or under {c['ask']:g} "
-                     f"(premium ${c['premium_total']:,.0f}; about ${c['risk_total']:,.0f} lost if the underlying closes past "
-                     f"{res['u_stop']:g}). Exit on that close, not on the option's price; the firm marks it at the bid.")
+                     f"(premium ${c['premium_total']:,.0f}; about ${c['risk_total']:,.0f} at risk, whether it closes past "
+                     f"{res['u_stop']:g} or goes nowhere for {res['hold_days']} trading days). Exit on that close or at the time "
+                     f"stop, not on the option's price; the firm marks it at the bid.")
         p = res.get("pro")
         if p:
             lines.append(f"Pro comparison (not tradeable on Growth): {c['strike']:g}/{p['short_strike']:g}{c['type']} debit "
