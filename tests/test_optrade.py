@@ -107,3 +107,13 @@ def test_log_and_mark(tmp_path):
     rows = list(csv.DictReader((tmp_path / "options.csv").open()))
     assert rows[0]["status"] == "stopped 2026-12-02" and rows[1]["status"] == "skipped"
     assert float(rows[0]["pnl_bid"]) < 0 and "1 closed" in txt and "1 skipped" in txt
+
+
+def test_pin_expiring_within_days_is_ignored_and_chain_status_shown():
+    # AAPL 2026-12-02: the 352.5 pin ended with that day's expiry, so it can't stall a 44-day option
+    f = {**short_gamma(), "pin_zones": [{"strike": 352.5, "expiry": "2026-12-02", "distance_atr": 0.1}]}
+    r = optrade.translate(PLAN, fake_chain(), today=TODAY, room=3000, f=f, atr=7.0)
+    assert r["verdict"] == "PROPOSE" and "pin 352.5 ignored" in r["checks"][1]["detail"]
+    lasting = {**f, "pin_zones": [{"strike": 352.5, "expiry": "2026-12-18", "distance_atr": 0.1}]}
+    r = optrade.translate(PLAN, fake_chain(), today=TODAY, room=3000, f=lasting, atr=7.0)
+    assert r["verdict"] == "SKIP" and "chain: " in optrade.text(r) and "expiries read" in optrade.text(r)

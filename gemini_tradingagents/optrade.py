@@ -142,7 +142,16 @@ def chain(sym, min_dte, max_dte):
 
 
 # ---------- the translation ----------
-def gate(f, side, atr, playbook_tag=""):
+def _lasting(pin, today):
+    """A pin only stalls a weeks-long option if it outlives the next few days (GD_OPT_PIN_MIN_DAYS, 3 calendar days)."""
+    try:
+        exp = date.fromisoformat(str(pin.get("expiry"))[:10])
+    except ValueError:
+        return True
+    return (exp - (today or date.today())).days >= _env("GD_OPT_PIN_MIN_DAYS", 3)
+
+
+def gate(f, side, atr, playbook_tag="", today=None):
     """(ok, reason): does the map favour a bought option (movement) over a sold one (stall)?"""
     if not f:
         return True, "no usable map: regime unchecked (treat as lower confidence)"
@@ -151,10 +160,17 @@ def gate(f, side, atr, playbook_tag=""):
     spot = f.get("spot")
     if str(playbook_tag).startswith("A"):
         return True, "pit reversal (playbook A): a fast bounce out of -GEX suits a bought option"
-    pins = [p for p in f.get("pin_zones") or [] if atr and abs(p.get("distance_atr") or 9) <= 1.0]
+    near = [p for p in f.get("pin_zones") or [] if atr and abs(p.get("distance_atr") or 9) <= 1.0]
+    pins = [p for p in near if _lasting(p, today)]
     if pins:
         return False, (f"pin at {pins[0]['strike']:g} within 1 ATR (into {pins[0].get('expiry')}): price stalls, "
                        "bought premium decays; a seller's setup (Pro only)")
+    note = "".join(f"; pin {p['strike']:g} ignored: it ends with the {p.get('expiry')} expiry" for p in near)
+    ok, why = _gate_rest(f, side, atr, rg, spot)
+    return ok, why + note
+
+
+def _gate_rest(f, side, atr, rg, spot):
     want = "above" if side == "long" else "below"
     pocket = next((p for p in f.get("air_pockets") or [] if p["side"] in (want, "around") and spot is not None and atr
                    and min(abs(p["from"] - spot), abs(p["to"] - spot)) <= 1.0 * atr), None)
@@ -242,7 +258,11 @@ def translate(plan, ch, today=None, room=None, open_premium=0.0, f=None, atr=Non
     if side not in ("long", "short"):
         out["reasons"].append("no direction")
         return out
-    ok, why = gate(f, side, atr, playbook_tag)
+    if ch and not ch.get("error") and ch.get("chains"):
+        out["chain_note"] = f"chain: {ch.get('yahoo') or out['vehicle']} spot {ch.get('spot')}, {len(ch['chains'])} expiries read"
+    elif ch is not None:
+        out["chain_note"] = f"chain: unavailable ({(ch or {}).get('error') or 'empty'})"
+    ok, why = gate(f, side, atr, playbook_tag, today)
     chk("regime", ok, why)
     if not ok:
         out["reasons"].append(why)
@@ -356,6 +376,8 @@ def text(res):
                          f"{p['contracts']} spread(s) in the same budget")
     elif res["reasons"]:
         lines.append("\nNo options trade: " + "; ".join(res["reasons"]))
+    if res.get("chain_note"):
+        lines.append(f"\n({res['chain_note']})")
     lines.append("\nObserve mode: logged to options.csv, never ordered. Not financial advice.")
     return "\n".join(lines)
 
