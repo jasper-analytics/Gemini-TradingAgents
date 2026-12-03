@@ -81,7 +81,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(prog="gemini-tradingagents", description="Three proven trading repos, four Gemini 4 models, one verdict.")
     ap.add_argument("--dry-run", action="store_true", help="show every command, call nothing (no key needed)")
     ap.add_argument("--out", default="reports")
-    cmds = {"audit", "daily", "doctor", "map", "models", "options", "options-mark", "report", "score", "shadow-backfill", "template", "watch"}
+    cmds = {"audit", "daily", "doctor", "map", "models", "options", "options-mark", "overlay", "report", "score", "shadow-backfill", "template", "watch"}
     takes_value = {"--out", "--only", "--capital", "--report", "--gex", "--gex-note", "--gex-asof", "--earnings", "--years", "--time", "--side", "--entry", "--stop",
                    "--target", "--hold", "--room", "--open-premium", "--source"}
     first = next((a for i, a in enumerate(argv) if not a.startswith("-") and (i == 0 or argv[i - 1] not in takes_value)), None)
@@ -197,11 +197,18 @@ def main(argv=None):
     op.add_argument("--source", default="manual", help="where the idea came from, e.g. 'playbook B'")
     op.add_argument("--capital", type=float, help="cash account size in USD (default GD_CAPITAL)")
     op.add_argument("--dry", action="store_true", help="show the translation without logging it to options.csv")
+    ov = sub.add_parser("overlay", help="test simple volatility/trend risk overlays on a core index holding (free)")
+    ov.add_argument("symbols", nargs="+")
+    ov.add_argument("--years", type=float, default=10)
     sub.add_parser("options-mark", help="re-price open options ideas in options.csv at the bid and settle them on their exit")
     args = ap.parse_args(argv)
     if args.cmd == "options":
         from .optrade import options_cli
         print(options_cli(args))
+        return 0
+    if args.cmd == "overlay":
+        from .overlay import report as ovreport
+        print(ovreport([s.upper() for s in args.symbols], years=args.years))
         return 0
     if args.cmd == "options-mark":
         from .optrade import mark
