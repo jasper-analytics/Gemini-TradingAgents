@@ -119,8 +119,14 @@ def run(llm, sym, out_dir, capital=10_000, dry_run=False, only=None, deep=False,
     # 0. Your GEX/VEX heatmap, read once into levels and checked in Python. Only a fresh, matching map is used.
     gmap, gstage = (None, None)
     if gex:
-        gmap, gstage = options_map.read(llm, sym, m.get("last_close"), gex.get("paths", ()), gex.get("notes", ()),
+        from . import autocrop
+        gpaths, crop_notes = (autocrop.prepare(sym, gex.get("paths", ()), m.get("last_close"),
+                                               options_map.window_pct(m.get("last_close"), m.get("atr14")), out_dir)
+                              if not dry_run else (list(gex.get("paths", ())), []))
+        gmap, gstage = options_map.read(llm, sym, m.get("last_close"), gpaths, gex.get("notes", ()),
                                         gex.get("as_of"), dry_run, last_bar_date=m.get("date"), atr=m.get("atr14"))
+        if gmap is not None and crop_notes:
+            gmap["warnings"] = list(gmap.get("warnings") or []) + crop_notes
     if gstage and gstage.get("raw"):   # Gemini's raw answer, to compare with your screenshot
         (Path(out_dir) / f"{sym}-{stamp}-gex-read.json").write_text(json.dumps(gstage["raw"], indent=1), encoding="utf-8")
     gtxt = options_map.as_text(gmap)

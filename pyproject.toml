@@ -9,6 +9,7 @@ requires-python = ">=3.11,<3.14"
 dependencies = [
     "google-adk==2.15.1",        # google/adk-python, Apache-2.0: the Carbon judge
     "python-dotenv>=1.0",
+    "pillow>=10",                # crops heatmap screenshots before the reader sees them (autocrop.py)
 ]
 # Vibe-Trading and ai-hedge-fund are NOT dependencies: the installer puts each in its own venv under .tools/
 # (aihf pins langchain-core<0.4, vibe-trading-ai needs >=1.0) and gemini-tradingagents runs their CLIs by full path.

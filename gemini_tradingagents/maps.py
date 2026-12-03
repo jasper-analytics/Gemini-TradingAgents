@@ -128,7 +128,12 @@ def run_map_info(llm, sym, paths, as_of=None, out_dir="reports", bars=None, vix_
     sym = sym.upper()
     bars = bars if bars is not None else finished_bars(sym, data.daily_bars(sym))[0]
     m = data.metrics(bars)
+    from . import autocrop
+    paths, crop_notes = autocrop.prepare(sym, paths, m.get("last_close"),
+                                         options_map.window_pct(m.get("last_close"), m.get("atr14")), out_dir)
     gmap, stage = options_map.read(llm, sym, m.get("last_close"), paths, (), as_of, last_bar_date=m.get("date"), atr=m.get("atr14"))
+    if gmap is not None and crop_notes:
+        gmap["warnings"] = list(gmap.get("warnings") or []) + crop_notes
     if not gmap:
         err = (stage or {}).get("stderr") or ""
         return ((f"{sym}: map not read ({(stage or {}).get('status', 'no images')})" + (f"\n  error: {err[:400]}" if err else "")
