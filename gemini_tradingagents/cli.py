@@ -214,7 +214,8 @@ def main(argv=None):
     if args.cmd == "daily":
         from .maps import daily
         print(daily(Gemini(dry_run=args.dry_run), args.session, args.out, args.time,
-                    args.only.split(",") if args.only else None))
+                    args.only.split(",") if args.only else None,
+                    progress=lambda msg: print(msg, file=sys.stderr, flush=True)))
         return 0
     if args.cmd == "map":
         from .maps import run_map

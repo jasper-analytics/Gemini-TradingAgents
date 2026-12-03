@@ -177,7 +177,7 @@ def check(st, bars, run=run_strategy, today=None, now=None, vix_closes=None):
     lo = min((b[3] for b in since_run), default=None)
     closes = [b[4] for b in since_run]
     atr_d = lambda lvl: f"{abs(last - lvl) / atr:.1f} ATR" if atr else "?"
-    live_now = {}
+    live_now, live_bars = {}, {}
     for s in st.get("strategies") or []:
         sh = s.get("sharpe")
         tag = f"  strategy {s['index']}: {s['name']} (Sharpe {'n/a' if sh is None else format(sh, '.2f')}"
@@ -193,6 +193,7 @@ def check(st, bars, run=run_strategy, today=None, now=None, vix_closes=None):
             lines.append(tag + f": recheck failed ({str(e)[:120]})")
             continue
         live_now[s["index"]] = side
+        live_bars[s["index"]] = n
         was = s.get("signal_now")
         if side in ("long", "short") and side != was:
             lines.append(tag + f": NEW {side.upper()} since {since} (was {was})")
@@ -204,10 +205,16 @@ def check(st, bars, run=run_strategy, today=None, now=None, vix_closes=None):
     for c in st.get("revisit_if") or []:
         k, lvl, note = c.get("kind"), c.get("level"), c.get("note", "")
         if k == "signal":
-            on = live_now.get(c.get("strategy")) in ("long", "short")
-            lines.append(f"  revisit if strategy {c.get('strategy')} turns on: {'YES' if on else 'not yet'} · {note}")
+            from .rules import mandate
+            age_max = int(mandate()["max_signal_age"])
+            live = live_now.get(c.get("strategy")) in ("long", "short")
+            n_on = live_bars.get(c.get("strategy")) or 0
+            on = live and n_on <= age_max          # the desk only trades a fresh signal (rules.signal_age)
+            state = ("YES" if on else f"not yet (on for {n_on} bars: a full run needs a fresh signal, at most {age_max} bars old)"
+                     if live else "not yet")
+            lines.append(f"  revisit if strategy {c.get('strategy')} turns on: {state} · {note}")
             if on:
-                trig.append(f"judge's condition met: strategy {c.get('strategy')} is on")
+                trig.append(f"judge's condition met: strategy {c.get('strategy')} turned on {n_on} bar(s) ago")
         elif k in ("close_above", "close_below") and lvl is not None:
             hit = [x for x in closes if (x > lvl if k == "close_above" else x < lvl)]
             word = "above" if k == "close_above" else "below"

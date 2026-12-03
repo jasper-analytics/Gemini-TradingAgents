@@ -69,8 +69,10 @@ def test_daily_maps_fresh_pairs_skips_stale_and_runs_watch(tmp_path):
     class L:
         class usage:
             rows = []
-    out = maps.daily(L(), "2026-12-01", tmp_path, run=fake_run, watch_fn=lambda d: "WATCH OK")
+    said = []
+    out = maps.daily(L(), "2026-12-01", tmp_path, run=fake_run, watch_fn=lambda d: "WATCH OK", progress=said.append)
     assert calls == [("QQQ", "2026-12-01 16:00 ET")]
+    assert said[0].startswith("Reading 1 map pair(s), up to 4 at a time: QQQ") and said[1].startswith("  QQQ: read in ")
     assert "## SPX: SKIPPED, spx-gex.png not updated" in out and "## QQQ: long gamma · King 100" in out
     assert "660: GROWING" in out and "## Market backdrop" in out and out.rstrip().endswith("WATCH OK")
 

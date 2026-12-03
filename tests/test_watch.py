@@ -67,7 +67,9 @@ def test_check_flags_flip_condition_and_level():
     lines, trig = watch.check(_state(), bars, run=fake_run({"AMZN-s1.py": 1.0, "AMZN-s2.py": 1.0}), today=date(2026, 12, 2))
     txt = "\n".join(lines)
     assert "strategy 1: Pullback (Sharpe 0.42): NEW LONG" in txt and "strategy 2: MACD (Sharpe 0.87): still LONG" in txt
-    assert "revisit if a close above 104.00: YES" in txt and "revisit if strategy 1 turns on: YES" in txt
+    # strategy 1 has been long for all 33 bars: on, but not fresh, so the judge's condition is not met (AAPL, Dec 2)
+    assert "revisit if a close above 104.00: YES" in txt
+    assert "revisit if strategy 1 turns on: not yet (on for 33 bars: a full run needs a fresh signal, at most 3 bars old)" in txt
     assert "reminder (not checkable): earnings on Feb 2" in txt
     assert any("strategy 1 turned long" in t for t in trig) and any("close above 104.00" in t for t in trig)
     assert "full run: SUGGESTED" in txt
@@ -131,3 +133,12 @@ def test_unfinished_bar_is_ignored():
                            run=fake_run({"AMZN-s1.py": 0.0, "AMZN-s2.py": 0.0}), today=date(2026, 10, 15),
                            now=datetime.fromisoformat(bars_from([100] * 33)[-1][0] + "T15:00:00+00:00"))
     assert any("unfinished bar is ignored" in x for x in lines)
+
+
+def test_signal_condition_needs_a_fresh_signal():
+    bars = bars_from([100] * 33)
+    def run(path, sym, bars):
+        return [[b[0], 1.0 if i >= len(bars) - 2 else 0.0] for i, b in enumerate(bars)]   # on for the last 2 bars
+    lines, trig = watch.check(_state(), bars, run=run, today=date(2026, 12, 2))
+    assert "revisit if strategy 1 turns on: YES" in "\n".join(lines)
+    assert any("strategy 1 turned on 2 bar(s) ago" in t for t in trig)

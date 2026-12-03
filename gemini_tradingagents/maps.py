@@ -200,7 +200,8 @@ def find_pairs(out_dir):
     return out
 
 
-def daily(llm, session, out_dir="reports", time_et="16:00", symbols=None, now=None, run=None, watch_fn=None, bars_fn=None):
+def daily(llm, session, out_dir="reports", time_et="16:00", symbols=None, now=None, run=None, watch_fn=None, bars_fn=None,
+          progress=None):
     """The morning routine: `map` for every screenshot pair in out_dir (or the given symbols), up to
     GD_DAILY_WORKERS (4) at a time and until GD_DAILY_BUDGET (10 USD, list price) is spent; then `watch`; then the HTML
     report (reports/daily/<session>.html). Screenshots not changed in the last GD_DAILY_MAX_AGE_HOURS (20) are skipped:
@@ -231,6 +232,9 @@ def daily(llm, session, out_dir="reports", time_et="16:00", symbols=None, now=No
         else:
             fresh[sym] = files
     infos, todo = {}, list(fresh)
+    if progress and todo:
+        progress(f"Reading {len(todo)} map pair(s), up to {workers} at a time: {', '.join(todo)}. "
+                 "A cropped map takes a few minutes; one read in 3 strike bands can take 20-30.")
     while todo:
         if spent() - cost0 >= budget:
             skipped += [f"{s} (daily budget ${budget:g} reached)" for s in todo]
@@ -239,10 +243,16 @@ def daily(llm, session, out_dir="reports", time_et="16:00", symbols=None, now=No
         batch, todo = todo[:workers], todo[workers:]
 
         def one(sym):
+            t0 = time.time()
             try:
-                return sym, run(llm, sym, fresh[sym], f"{session} {time_et} ET", out_dir)[1], None
+                res = sym, run(llm, sym, fresh[sym], f"{session} {time_et} ET", out_dir)[1], None
             except Exception as e:
-                return sym, None, e
+                res = sym, None, e
+            if progress:
+                ok = res[2] is None and (res[1] or {}).get("ok")
+                progress(f"  {sym}: {'read' if ok else 'not read'} in {(time.time() - t0) / 60:.1f} min · reader cost so far "
+                         f"${spent() - cost0:.2f}")
+            return res
         with ThreadPoolExecutor(max_workers=len(batch)) as ex:
             for sym, info, err in ex.map(one, batch):
                 if err is not None:
