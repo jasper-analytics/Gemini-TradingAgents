@@ -229,13 +229,21 @@ def check(st, bars, run=run_strategy, today=None, now=None, vix_closes=None):
     if rd:
         a = rd.get("atr") or atr or 0
         fl, pit = rd.get("floor"), rd.get("pit")
-        if fl is not None and vs not in ("rising", "spike") and any(b[3] <= fl + 0.25 * a and b[4] > fl for b in since_run):
-            lines.append(f"  PLAYBOOK B: a low tapped the floor {fl:g} and closed above it, vol {vs}")
+        recent = since_run[-3:]                 # a trigger is fresh for 3 bars, like a strategy signal (max_signal_age)
+        last = closes[-1] if closes else None
+        if fl is not None and last is not None and last < fl:
+            lines.append(f"  floor {fl:g} broken: the last close {last:,.2f} is below it; the map's support is gone "
+                         "(take fresh maps before acting)")
+        elif (fl is not None and vs not in ("rising", "spike")
+              and any(b[3] <= fl + 0.25 * a and b[4] > fl for b in recent)):
+            lines.append(f"  PLAYBOOK B: a low tapped the floor {fl:g} and closed above it in the last {len(recent)} bar(s), vol {vs}")
             trig.append(f"playbook B shelf tap at {fl:g}")
-            if closes:
-                lines.append(f"    options idea (observe): gemini-tradingagents options {sym} --side long --entry {closes[-1]:.2f} "
-                             f"--stop {fl - 0.25 * a:.2f} --source \"playbook B\"")
-        if pit is not None and vs == "curl down" and lo is not None and lo <= pit + 0.25 * a:
+            stop = fl - 0.25 * a
+            if last is not None and last > stop:
+                lines.append(f"    options idea (observe): gemini-tradingagents options {sym} --side long --entry {last:.2f} "
+                             f"--stop {stop:.2f} --source \"playbook B\"")
+        lo_recent = min((b[3] for b in recent), default=None)
+        if pit is not None and vs == "curl down" and lo_recent is not None and lo_recent <= pit + 0.25 * a:
             lines.append(f"  PLAYBOOK A: price reached the -GEX pit {pit:g} and the VIX is curling down")
             trig.append(f"playbook A pit reversal setup at {pit:g}")
         for lvl in rd.get("polarity_up") or []:
@@ -258,8 +266,13 @@ def check(st, bars, run=run_strategy, today=None, now=None, vix_closes=None):
                 if strike and lo is not None and lo <= strike:
                     crossed.append(f"{name} {k.replace('_', ' ')} {strike:g} reached (low {lo:,.2f})")
         lines.append(f"  GEX levels (maps as of {g.get('as_of')}): " + ("; ".join(crossed) if crossed else "none reached since the run"))
-        if crossed:
-            trig.append("price reached a GEX level from your map (take fresh maps)")
+        # suggest a full run only when the last 3 bars reached a level, not every day after an old touch
+        if crossed and since_run:
+            bl, bh = min(b[3] for b in since_run[-3:]), max(b[2] for b in since_run[-3:])
+            fresh = [s_ for lv in g["levels"].values() for k, s_ in lv.items() if s_ and
+                     ((k in ("pos_above", "neg_above") and bh >= s_) or (k in ("pos_below", "neg_below") and bl <= s_))]
+            if fresh:
+                trig.append("price reached a GEX level from your map in the last 3 sessions (take fresh maps)")
     lines.append("  -> full run: " + ("SUGGESTED (" + "; ".join(trig) + ")" if trig else "not needed today"))
     return lines, trig
 

@@ -116,3 +116,18 @@ def test_cash_account_blocks_shorts(monkeypatch):
     monkeypatch.setenv("GD_WHOLE_SHARES", "1")
     monkeypatch.setenv("GD_CAPITAL", "2000")
     assert rules.account()["whole_shares"] and rules.account()["capital"] == 2000
+
+
+def test_playbook_b_is_fresh_and_a_broken_floor_says_so():
+    # AAPL Dec 3: the tap was on Dec 2 (low 349.46, close 350.95); Dec 3 closed 346.85, below the 350 floor
+    hist = [(98, 100)] * 30
+    rd = {"atr": 2.0, "floor": 99.0, "pit": None, "polarity_up": [], "vex_below": None}
+    vix = [22.0] * 20 + [22, 21, 20.5, 20, 19.5, 19]
+    lines, trig = watch.check(state(rd), bars_seq(hist + [(99.2, 100.5), (97.5, 98.0)]), today=date(2026, 12, 4), vix_closes=vix)
+    txt = "\n".join(lines)
+    assert "floor 99 broken: the last close 98.00 is below it" in txt
+    assert "PLAYBOOK B" not in txt and "options idea" not in txt and not any(t.startswith("playbook B") for t in trig)
+    # a tap four bars back, price still above the floor: no longer fresh
+    lines, trig = watch.check(state(rd), bars_seq(hist + [(99.2, 100.5), (100, 101), (100.5, 101), (100.5, 101)]),
+                              today=date(2026, 12, 8), vix_closes=vix)
+    assert not any(t.startswith("playbook B") for t in trig)

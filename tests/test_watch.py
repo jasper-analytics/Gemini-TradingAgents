@@ -92,7 +92,11 @@ def test_gex_level_reached_and_recheck_failure():
     lines, trig = watch.check(_state(revisit_if=[]), bars, run=boom, today=date(2026, 12, 1))
     txt = "\n".join(lines)
     assert "recheck failed (NameError: x)" in txt and "within 6 weeks pos above 110 reached" in txt
-    assert trig == ["price reached a GEX level from your map (take fresh maps)"]
+    assert trig == ["price reached a GEX level from your map in the last 3 sessions (take fresh maps)"]
+    # the same touch four bars back: still listed, but no longer a reason for a full run
+    lines, trig = watch.check(_state(revisit_if=[]), bars_from([100] * 30 + [104, 109, 103, 102, 101, 100]), run=boom,
+                              today=date(2026, 12, 4))
+    assert "pos above 110 reached" in "\n".join(lines) and trig == []
 
 
 def test_save_state_after_a_run(monkeypatch, tmp_path):
