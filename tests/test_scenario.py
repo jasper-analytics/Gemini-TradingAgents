@@ -144,16 +144,17 @@ def test_edge_triggers_group_takes_the_first_dip_play(tmp_path, monkeypatch):
     r = scenario.evaluate_all(tmp_path, "2026-12-18", edge_bars)[0]
     met = {c["id"]: c["met"] for c in r["checks"]}
     assert met["nvda_below_135"] == "2026-12-08" and met["googl_below_280"] == "2026-12-08"
-    assert met["spx_above_7350"] == "2026-12-15" and met["googl_above_300"] is None
+    assert met["googl_above_300"] is None and "spx_above_7350" not in met
     plays = {p["id"]: p for p in r["plays"]}
-    assert plays["dip_nvda_put"]["outcome"]["state"] == "target"                  # same day: file order wins
-    assert plays["dip_googl_put"]["outcome"]["state"] == "skipped"
-    assert "taken by Dip: NVDA put spread" in plays["dip_googl_put"]["outcome"]["detail"]
-    assert plays["pin_googl_call"]["outcome"]["state"] == "skipped"                 # the XSP call took the pin leg
-    assert plays["pin_xsp_call"]["outcome"]["state"] == "time stop"           # closes peak at 7,495
-    s = plays["dip_nvda_put"]["sizing"]
-    assert "135/120 put spreads" in s and "up to $1,400" in s and "expiry: Fri 15 Jan 2027" in s
-    assert "up to $700" in plays["pin_xsp_call"]["sizing"]
+    assert set(plays) == {"dip_googl_put", "dip_nvda_put", "pin_googl_call"}
+    assert plays["dip_googl_put"]["outcome"]["state"] == "time stop"    # low 268 never reached 260; same-day tie: GOOGL first
+    assert plays["dip_nvda_put"]["outcome"]["state"] == "skipped"
+    assert "taken by Dip: GOOGL put" in plays["dip_nvda_put"]["outcome"]["detail"]
+    assert plays["pin_googl_call"]["outcome"]["state"] == "waiting"
+    s = plays["dip_googl_put"]["sizing"]
+    assert s.startswith("one 280 (275 if the premium is over budget) put if its premium fits $2,000") and "spreads" not in s
+    assert "expiry: Fri 15 Jan 2027" in s and "--target 260" in s
+    assert "one 130 put" in plays["dip_nvda_put"]["sizing"] and "--target 120" in plays["dip_nvda_put"]["sizing"]
 
 
 def test_exit_if_stops_a_play_on_another_symbols_close(tmp_path, monkeypatch):
@@ -161,6 +162,7 @@ def test_exit_if_stops_a_play_on_another_symbols_close(tmp_path, monkeypatch):
     monkeypatch.setenv("GD_MAX_POSITION_PCT", "100")
 
     def edit(s):                    # target out of reach, so the VIX close below 20 on Dec 15 ends the NVDA put
+        s["plays"] = [p for p in s["plays"] if p["id"] == "dip_nvda_put"]
         s["plays"][0]["target"] = 100
     edge_setup(tmp_path, edit)
     r = scenario.evaluate_all(tmp_path, "2026-12-18", edge_bars)[0]

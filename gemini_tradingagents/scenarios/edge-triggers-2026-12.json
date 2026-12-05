@@ -2,18 +2,8 @@
   "name": "Edge triggers",
   "from": "2026-12-07",
   "until": "2026-12-18",
-  "summary": "One-close triggers at the edges of the Dec 4 maps, for acting without waiting for the dip-then-pin confirmation. Dip leg (take the first to fire, not both): NVDA below 135 (a -GEX corridor from 135 to 120 with +VEX below: dealers sell as the VIX rises) or GOOGL below 280 (its floor is mostly front-week; air pocket 257.5-272.5). Pin leg (first to fire): SPX above 7,350 (short gamma, 7,500 pin) or GOOGL above 300 (-GEX and -VEX at 300, air pocket to 320). Debit spreads, Jan 15 expiry. Written from the Dec 4 maps; triggers to check, not a forecast.",
+  "summary": "One-close triggers at the edges of the Dec 4 maps, for acting without waiting for the dip-then-pin confirmation. Single long options (no spreads), Jan 15 expiry, one play at a time with the whole budget. Dip leg (first to fire): GOOGL below 280 (its floor is mostly front-week; air pocket 257.5-272.5; +VEX at 275 sells as the VIX rises) or NVDA below 135 (a -GEX corridor from 135 to 120 with +VEX below). Pin leg: GOOGL above 300 (-GEX and -VEX at 300, air pocket to 320). The XSP call is dropped: without a spread, falling vol on an SPX rally leaves a plain call only ~+17% at 7,500. Written from the Dec 4 maps; triggers to check, not a forecast.",
   "checks": [
-    {
-      "id": "nvda_below_135",
-      "leg": "Dip",
-      "label": "NVDA closes below 135 (-GEX corridor to 120)",
-      "sym": "NVDA",
-      "kind": "close_below",
-      "level": 135,
-      "from": "2026-12-07",
-      "until": "2026-12-15"
-    },
     {
       "id": "googl_below_280",
       "leg": "Dip",
@@ -25,12 +15,12 @@
       "until": "2026-12-15"
     },
     {
-      "id": "spx_above_7350",
-      "leg": "Pin",
-      "label": "SPX closes above 7,350 (through the -GEX toward the 7,500 pin)",
-      "sym": "SPX",
-      "kind": "close_above",
-      "level": 7350,
+      "id": "nvda_below_135",
+      "leg": "Dip",
+      "label": "NVDA closes below 135 (-GEX corridor to 120)",
+      "sym": "NVDA",
+      "kind": "close_below",
+      "level": 135,
       "from": "2026-12-07",
       "until": "2026-12-15"
     },
@@ -63,26 +53,40 @@
       "strike": 300,
       "min_m": 5,
       "from": "2026-12-07"
-    },
-    {
-      "id": "spx_map_7500",
-      "leg": "Maps",
-      "label": "SPX map: 7,500 still at least +15M",
-      "sym": "SPX",
-      "kind": "map_at_least",
-      "strike": 7500,
-      "min_m": 15,
-      "from": "2026-12-07"
     }
   ],
   "breaks": [],
   "plays": [
     {
-      "id": "dip_nvda_put",
-      "label": "Dip: NVDA put spread",
+      "id": "dip_googl_put",
+      "label": "Dip: GOOGL put",
       "group": "dip",
       "instrument": "put",
-      "spread": "135/120",
+      "symbol": "GOOGL",
+      "underlying": "GOOGL",
+      "options_symbol": "GOOGL",
+      "direction": "down",
+      "when": [
+        "googl_below_280"
+      ],
+      "trigger_text": "GOOGL close below 280 (Dec 7-15)",
+      "stop": 285,
+      "stop_text": "GOOGL close above 285",
+      "target": 260,
+      "target_text": "GOOGL ~260, the bottom of the air pocket (about 3R; ~+85% on the option)",
+      "time_stop": "2026-12-18",
+      "entry_ref": 279,
+      "budget": 2000,
+      "expiry": "Fri 15 Jan 2027 monthly",
+      "expiry_why": "30+ days: little time decay over a hold of up to two weeks, and past the Dec 18 monthly pins",
+      "hold": 5,
+      "strike": "280 (275 if the premium is over budget)"
+    },
+    {
+      "id": "dip_nvda_put",
+      "label": "Dip: NVDA put",
+      "group": "dip",
+      "instrument": "put",
       "symbol": "NVDA",
       "underlying": "NVDA",
       "options_symbol": "NVDA",
@@ -100,71 +104,21 @@
         }
       ],
       "stop_text": "NVDA close above 140 (the King), or a VIX close below 20 (vanna turns to buying)",
-      "target": 125,
-      "target_text": "NVDA 125 (about 1.5R); the spread is worth most at 120 (about 2.3R)",
+      "target": 120,
+      "target_text": "NVDA 120, the -15M node (about 2.3R; ~+60% on the option; only ~+35% at 125)",
       "time_stop": "2026-12-18",
       "entry_ref": 134,
-      "budget": 1400,
+      "budget": 2000,
       "expiry": "Fri 15 Jan 2027 monthly",
       "expiry_why": "30+ days: little time decay over a hold of up to two weeks, and past the Dec 18 monthly pins",
-      "hold": 5
-    },
-    {
-      "id": "dip_googl_put",
-      "label": "Dip: GOOGL put spread",
-      "group": "dip",
-      "instrument": "put",
-      "spread": "280/260",
-      "symbol": "GOOGL",
-      "underlying": "GOOGL",
-      "options_symbol": "GOOGL",
-      "direction": "down",
-      "when": [
-        "googl_below_280"
-      ],
-      "trigger_text": "GOOGL close below 280 (Dec 7-15)",
-      "stop": 285,
-      "stop_text": "GOOGL close above 285",
-      "target": 260,
-      "target_text": "GOOGL ~260, the bottom of the air pocket (about 3R)",
-      "time_stop": "2026-12-18",
-      "entry_ref": 279,
-      "budget": 1400,
-      "expiry": "Fri 15 Jan 2027 monthly",
-      "expiry_why": "30+ days: little time decay over a hold of up to two weeks, and past the Dec 18 monthly pins",
-      "hold": 5
-    },
-    {
-      "id": "pin_xsp_call",
-      "label": "Pin: XSP call spread",
-      "group": "pin",
-      "instrument": "call",
-      "spread": "735/750 (SPX 7,350/7,500)",
-      "symbol": "XSP",
-      "underlying": "SPX",
-      "options_symbol": "SPX",
-      "direction": "up",
-      "when": [
-        "spx_above_7350"
-      ],
-      "trigger_text": "SPX close above 7,350 (Dec 7-15)",
-      "stop": 7300,
-      "stop_text": "SPX close below 7,300",
-      "target": 7500,
-      "target_text": "SPX 7,500 pin (about 2.3R)",
-      "time_stop": "2026-12-18",
-      "entry_ref": 7360,
-      "budget": 700,
-      "expiry": "Fri 15 Jan 2027 monthly",
-      "expiry_why": "30+ days: little time decay over a hold of up to two weeks, and past the Dec 18 monthly pins",
-      "hold": 5
+      "hold": 5,
+      "strike": "130"
     },
     {
       "id": "pin_googl_call",
-      "label": "Pin: GOOGL call spread",
+      "label": "Pin: GOOGL call",
       "group": "pin",
       "instrument": "call",
-      "spread": "300/320",
       "symbol": "GOOGL",
       "underlying": "GOOGL",
       "options_symbol": "GOOGL",
@@ -176,13 +130,14 @@
       "stop": 295,
       "stop_text": "GOOGL close below 295",
       "target": 320,
-      "target_text": "GOOGL 320 (about 3R)",
+      "target_text": "GOOGL 320 (about 3R; ~+65% on the option)",
       "time_stop": "2026-12-18",
       "entry_ref": 301,
-      "budget": 700,
+      "budget": 2000,
       "expiry": "Fri 15 Jan 2027 monthly",
       "expiry_why": "30+ days: little time decay over a hold of up to two weeks, and past the Dec 18 monthly pins",
-      "hold": 5
+      "hold": 5,
+      "strike": "310 (300 if you want more delta; ~$1,600)"
     }
   ]
 }

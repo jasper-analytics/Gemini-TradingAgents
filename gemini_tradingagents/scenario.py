@@ -13,6 +13,7 @@ A scenario is a JSON file in reports/scenarios/ (GD_SCENARIO_DIR). It holds:
             exit_if   extra close conditions on other symbols that also end the play (e.g. a VIX close below 20)
             group     plays in one group are alternatives: the first to trigger is taken, the rest are skipped
             spread    a debit spread to show in the sizing, e.g. "135/120"
+            strike    the strike to buy for a single option, e.g. "280" (shown in the sizing)
             budget    USD for the play, when less than the position cap
 
 Everything is recomputed from the bars each time, so the record never drifts: a check is met on the first date it
@@ -158,7 +159,9 @@ def sizing(p, capital, price=None):
                 + (f", about {pos / px:,.1f} shares at {px:,.2f}" if px else ""))
     exp = (f"expiry: {p['expiry']}" + (f" ({p['expiry_why']})" if p.get("expiry_why") else "") + "; ") if p.get("expiry") else ""
     what = (f"{p['spread']} {inst} spreads (buy the first strike, sell the second) up to ${pos:,.0f}; the translator's Pro "
-            f"spread line prices them" if p.get("spread") else f"one {inst} if its premium fits ${pos:,.0f}")
+            f"spread line prices them" if p.get("spread") else
+            f"one {p['strike']} {inst} if its premium fits ${pos:,.0f}" if p.get("strike") else
+            f"one {inst} if its premium fits ${pos:,.0f}")
     return (f"{what}; {exp}size it on the day (replace --entry with the trigger day's "
             f"close): gemini-tradingagents options "
             f"{p.get('options_symbol') or p.get('underlying')} --side {'long' if p.get('direction', 'up') == 'up' else 'short'} "
