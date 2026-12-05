@@ -19,7 +19,7 @@ from pathlib import Path
 
 STEP = {"SPX": 5, "SPXW": 5, "XSP": 1, "NDX": 10, "RUT": 5, "QQQ": 1, "SPY": 1, "IWM": 1, "DIA": 1, "AAPL": 2.5,
         "MSFT": 2.5, "NVDA": 2.5, "AMZN": 2.5, "AVGO": 2.5, "MU": 2.5, "AMD": 2.5, "TSLA": 2.5, "GOOGL": 2.5, "GOOG": 2.5,
-        "META": 5, "SMH": 2.5}
+        "META": 5, "SMH": 2.5, "VIX": 0.5}
 YELLOW, PURPLE = (253, 231, 37), (68, 1, 84)
 
 

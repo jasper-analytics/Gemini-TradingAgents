@@ -52,6 +52,64 @@ def summarize(log):
             "alignment": (f.get("alignment") or {}).get("near", {}).get("label")}
 
 
+def vix_read(log, share=None):
+    """The VIX map read the VIX way (not as a stock): dealer positioning in VIX options, from the copied GEX cells.
+    VIX options settle on the VIX future of their month, so distances from spot VIX are approximate.
+    - pivot: the largest strike by size (the King); a -GEX pivot means a move through it tends to accelerate;
+    - settle: the largest +GEX strike below spot, where a falling VIX tends to slow down (calm-down path);
+    - brake: the largest +GEX strike above spot, where a spike tends to stall;
+    - accelerants: -GEX strikes above spot (a spike runs through them) and below (a drop runs through them).
+    Strikes count when they are at least `share` (GD_VIX_NODE_SHARE, 0.10) of the pivot's size."""
+    if not log or not log.get("cells"):
+        return None
+    share = float(share if share is not None else (os.environ.get("GD_VIX_NODE_SHARE") or 0.10))
+    spot = float(log.get("spot") or (log.get("features") or {}).get("spot") or 0)
+    net, by_exp = {}, {}
+    for c in log["cells"]:
+        if str(c.get("kind", "GEX")).upper() != "GEX":
+            continue
+        try:
+            k, v = float(c["strike"]), float(c["value_k"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        net[k] = net.get(k, 0.0) + v
+        e = str(c.get("expiry"))[:10]
+        by_exp[e] = by_exp.get(e, 0.0) + abs(v)
+    if not net or not spot:
+        return None
+    pivot = max(net, key=lambda k: abs(net[k]))
+    big = {k: v for k, v in net.items() if abs(v) >= share * abs(net[pivot])}
+    above = sorted((k for k in big if k > spot))
+    below = sorted((k for k in big if k < spot), reverse=True)
+    pos_below = [k for k in below if big[k] > 0]
+    pos_above = [k for k in above if big[k] > 0]
+    return {"symbol": log.get("symbol", "VIX"), "session": log.get("session"), "spot": spot,
+            "pivot": pivot, "pivot_k": round(net[pivot], 1), "settle": max(pos_below, key=lambda k: big[k]) if pos_below else None,
+            "brake": max(pos_above, key=lambda k: big[k]) if pos_above else None,
+            "acc_above": [k for k in above if big[k] < 0 and k != pivot],
+            "acc_below": [k for k in below if big[k] < 0 and k != pivot],
+            "nodes": {k: round(v, 1) for k, v in sorted(big.items())},
+            "main_expiry": max(by_exp, key=by_exp.get) if by_exp else None}
+
+
+def vix_text(v):
+    if not v:
+        return None
+    m = lambda k: f"{k:g}" if k is not None else "none"
+    side = "accelerates" if v["pivot_k"] < 0 else "slows"
+    calm = (f"a VIX close below {m(v['pivot'])}" + (f" tends to run toward {m(v['settle'])}" if v["settle"] is not None else "")
+            if v["pivot"] < v["spot"] else (f"a VIX close below {m(v['acc_below'][0])}" if v["acc_below"] else "no level below"))
+    up = [k for k in v["acc_above"] if v["brake"] is None or k < v["brake"]]
+    stress = ("a VIX rise" + (f" through {', '.join(m(k) for k in up)}" if up else "") +
+              (f" tends to stall at {m(v['brake'])}" if v["brake"] is not None else " has no brake on the map"))
+    return (f"- VIX ({v['session']}, {v['spot']:g}): pivot {m(v['pivot'])} ({'-' if v['pivot_k'] < 0 else '+'}GEX: a move through "
+            f"it {side}) · settle {m(v['settle'])} · brake {m(v['brake'])} · accelerants above "
+            f"{', '.join(m(k) for k in v['acc_above']) or 'none'}, below {', '.join(m(k) for k in v['acc_below']) or 'none'}"
+            f" · mostly the {v['main_expiry']} expiry\n"
+            f"  calm-down path: {calm}; stress path: {stress}. (VIX options settle on that month's VIX future: "
+            "levels are approximate.)")
+
+
 def backdrop(out_dir, asof):
     idx = []
     for s in _syms():
@@ -61,7 +119,9 @@ def backdrop(out_dir, asof):
             idx.append(x)
     regimes = {x["regime"] for x in idx}
     label = ("n/a" if not idx else "long" if regimes == {"long gamma"} else "short" if regimes == {"short gamma"} else "mixed")
-    return {"indexes": idx, "label": label, "missing": [s for s in _syms() if s not in {x["symbol"] for x in idx}]}
+    vlog = latest(out_dir, (os.environ.get("GD_MARKET_VIX") or "VIX").upper(), asof) if (os.environ.get("GD_MARKET_VIX") or "VIX") else None
+    return {"indexes": idx, "label": label, "missing": [s for s in _syms() if s not in {x["symbol"] for x in idx}],
+            "vix": vix_read(vlog) if vlog and vlog.get("use") else None}
 
 
 def weak_floor(x):
@@ -83,7 +143,9 @@ def apply(read, b):
 
 def text(b):
     if not b or not b["indexes"]:
-        return ("- no index map logged in the last few days (run `map SPX` / `map QQQ` after the close)" if b is not None else "- n/a")
+        vt = vix_text((b or {}).get("vix"))
+        return ("- no index map logged in the last few days (run `map SPX` / `map QQQ` after the close)" if b is not None else
+                "- n/a") + (f"\n{vt}" if vt else "")
     out = []
     for x in b["indexes"]:
         fl = "none" if x["floor"] is None else f"{x['floor']:g} ({x['floor_atr']:+.1f} ATR" + (
@@ -94,4 +156,7 @@ def text(b):
         out.append(f"- {x['symbol']} ({x['session']}, spot {x['spot']:g}): **{x['regime']}** near spot · King {x['king']:g} "
                    f"({x['king_sign']}GEX, {x['king_atr']:+.1f} ATR) · floor {fl} · ceiling {ce} · pins {pins}")
     out.append(f"- market label: **{b['label']}**" + (f" (no recent map: {', '.join(b['missing'])})" if b["missing"] else ""))
+    vt = vix_text(b.get("vix"))
+    if vt:
+        out.append(vt)
     return "\n".join(out)

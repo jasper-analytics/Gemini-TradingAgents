@@ -130,7 +130,7 @@ def run_map_info(llm, sym, paths, as_of=None, out_dir="reports", bars=None, vix_
     m = data.metrics(bars)
     from . import autocrop
     paths, crop_notes, ranges = autocrop.prepare(sym, paths, m.get("last_close"),
-                                                 options_map.window_pct(m.get("last_close"), m.get("atr14")), out_dir,
+                                                 options_map.window_for(sym, m.get("last_close"), m.get("atr14")), out_dir,
                                                  with_ranges=True)
     gmap, stage = options_map.read(llm, sym, m.get("last_close"), paths, (), as_of, last_bar_date=m.get("date"), atr=m.get("atr14"),
                                    ranges=ranges)
@@ -273,6 +273,8 @@ def daily(llm, session, out_dir="reports", time_et="16:00", symbols=None, now=No
         x = info.get("summary") or {}
         g_ = lambda v: "none" if v is None else format(v, "g")
         head = f"## {sym}" + (f": {x.get('regime')} · King {g_(x.get('king'))} · floor {g_(x.get('floor'))} · ceiling {g_(x.get('ceiling'))}" if x else "")
+        if sym.upper() in options_map.VOL_INDEXES:
+            head = f"## {sym}: read as VIX positioning (see the market backdrop below)"
         out.append(head + ("" if info.get("use") else " · NOT USED"))
         out += [f"  ! {w}" for w in info.get("warnings") or []]
         out += [f"  expiry week: {w}" for w in info.get("expiry_week") or []]
@@ -315,7 +317,7 @@ def infos_from_logs(out_dir, session, exclude=(), bars_fn=None):
             continue
         from . import gexmap, options_map
         try:            # recompute with today's rules (free): features depend only on the logged cells
-            w = log.get("window_pct") or options_map.window_pct(log["spot"], log["atr"])
+            w = log.get("window_pct") or options_map.window_for(sym, log["spot"], log["atr"])
             log["features"] = gexmap.features(log["cells"], log["spot"], log["session"], log["atr"], window_pct=w) or log["features"]
         except Exception:
             pass

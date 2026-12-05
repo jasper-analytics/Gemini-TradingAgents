@@ -392,6 +392,17 @@ def _merge(parts):
     return out
 
 
+VOL_INDEXES = {"VIX", "VIX1D", "VIX9D", "VVIX"}
+
+
+def window_for(sym, last_close, atr):
+    """window_pct, except for volatility indexes: the VIX moves tens of percent in days, so its map is read over
+    +/-GD_GEX_WINDOW_VIX (60%) of its level (21.67 -> about 9 to 35)."""
+    if str(sym).upper() in VOL_INDEXES:
+        return float(os.environ.get("GD_GEX_WINDOW_VIX") or 60)
+    return window_pct(last_close, atr)
+
+
 def window_pct(last_close, atr):
     """How far from spot the reader copies strikes, in %. GD_GEX_WINDOW_PCT if set; else the active zone
     (ATR x sqrt(GD_HOLD_DAYS)) plus 20%, kept between 5% and 10%. Fewer cells: faster, cheaper reads that fit the
@@ -468,7 +479,7 @@ def read(llm, sym, last_close, paths=(), notes=(), as_of=None, dry_run=False, la
     model = model_for("reader")
     stage = {"stage": "GEX/VEX heatmap (your input)", "model": model, "command": "files: " + (", ".join(files) or "notes only"),
              "output": "", "stderr": "", "raw": []}
-    w = window_pct(last_close, atr) / 100
+    w = window_for(sym, last_close, atr) / 100
     mx = int(os.environ.get("GD_READER_MAX_TOKENS", "65536"))
 
     def prompt_for(a, b):

@@ -121,7 +121,7 @@ def run(llm, sym, out_dir, capital=10_000, dry_run=False, only=None, deep=False,
     if gex:
         from . import autocrop
         gpaths, crop_notes, granges = (autocrop.prepare(sym, gex.get("paths", ()), m.get("last_close"),
-                                                        options_map.window_pct(m.get("last_close"), m.get("atr14")), out_dir,
+                                                        options_map.window_for(sym, m.get("last_close"), m.get("atr14")), out_dir,
                                                         with_ranges=True)
                                        if not dry_run else (list(gex.get("paths", ())), [], None))
         gmap, gstage = options_map.read(llm, sym, m.get("last_close"), gpaths, gex.get("notes", ()),

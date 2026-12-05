@@ -37,6 +37,9 @@ def logs(out_dir):
             lg = json.loads(p.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             continue
+        from .options_map import VOL_INDEXES
+        if str(lg.get("symbol", "")).upper() in VOL_INDEXES:
+            continue                 # VIX maps make different claims; they are not scored with the equity maps
         if lg.get("use") and lg.get("features") and lg.get("session"):
             out.append(lg)
     return out

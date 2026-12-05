@@ -254,15 +254,21 @@ def backdrop_html(b):
                     f"<td><b>{esc(x['regime'])}</b></td><td>{x['king']:g} ({esc(x['king_sign'])}GEX, {x['king_atr']:+.1f} ATR)</td>"
                     f"<td>{esc(fl)}</td><td>{esc(ce)}</td><td>{esc(pins)}</td></tr>")
     miss = f" · no map in the last 7 days: {', '.join(b['missing'])}" if b.get("missing") else ""
+    from .market import vix_text
+    vt = vix_text(b.get("vix"))
+    vhtml = ("<p><b>VIX positioning</b><br>" + esc(vt.lstrip("- ").replace("\n  ", " · ")).replace(" · calm-down", "<br>calm-down")
+             + "</p>") if vt else ""
     return ("<table><tr><th>Index</th><th>Map of</th><th>Spot</th><th>Regime</th><th>King</th><th>Floor</th><th>Ceiling</th>"
             f"<th>Pins</th></tr>{''.join(rows)}</table><p class='note'>Market label: <b>{esc(b['label'])}</b>{esc(miss)}. "
-            "A long trade gets the market_short_gamma warning when an index is short gamma with no floor within 1.5 ATR.</p>")
+            "A long trade gets the market_short_gamma warning when an index is short gamma with no floor within 1.5 ATR.</p>"
+            + vhtml)
 
 
 def build(out_dir, session, infos, watch_text="", backdrop=None, skipped=()):
     from . import market
     blocks, tmpl = watch_blocks(watch_text)
-    syms = order(list(infos))
+    from .options_map import VOL_INDEXES
+    syms = order([s for s in infos if s.upper() not in VOL_INDEXES])        # the VIX is shown in the backdrop, not as a tab
     tabs, rows_idx, rows_tk = [], [], []
     for s in syms:
         info = infos[s]
