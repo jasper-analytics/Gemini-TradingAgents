@@ -283,6 +283,10 @@ def daily(llm, session, out_dir="reports", time_et="16:00", symbols=None, now=No
     infos.update(infos_from_logs(out_dir, session, exclude=set(infos), bars_fn=bars_fn))
     b = market.backdrop(out_dir, session)
     out += ["", "## Market backdrop", market.text(b)]
+    br = _branch(out_dir, session, bars_fn)
+    if br:
+        from . import branch as branch_
+        out += ["", "## Market branch"] + [x[2:] for x in branch_.text(br)]
     out += ["", f"Reader cost today: ${spent() - cost0:.2f} (list price, budget ${budget:g})"]
     wtxt = (watch_fn or _watch)(out_dir)
     if (Path(out_dir) / "options.csv").exists() and watch_fn is None:   # prop options ideas: re-price at the bid
@@ -292,7 +296,7 @@ def daily(llm, session, out_dir="reports", time_et="16:00", symbols=None, now=No
         except Exception as e:
             wtxt += f"\n\n(options not marked: {str(e)[:160]})"
     try:
-        rpath = report.write(out_dir, session, infos, wtxt, b, skipped)
+        rpath = report.write(out_dir, session, infos, wtxt, b, skipped, br)
         out += [f"Report: {rpath}  (open it in your browser)"]
     except Exception as e:
         out += [f"(report not written: {str(e)[:200]})"]
@@ -345,8 +349,17 @@ def rebuild(session, out_dir="reports", bars_fn=None, watch_fn=None):
             wtxt += "\n\n" + mark(out_dir)
         except Exception as e:
             wtxt += f"\n\n(options not marked: {str(e)[:160]})"
-    p = report.write(out_dir, session, infos, wtxt, market.backdrop(out_dir, session))
+    p = report.write(out_dir, session, infos, wtxt, market.backdrop(out_dir, session), (), _branch(out_dir, session, bars_fn))
     return f"Report rebuilt from {len(infos)} logged map(s), no model calls: {p}"
+
+
+def _branch(out_dir, session, bars_fn=None):
+    """The market branch on session (free; None without a recent VIX map)."""
+    from . import branch, data
+    try:
+        return branch.state(out_dir, session, bars_fn or data.daily_bars)
+    except Exception:
+        return None
 
 
 def _watch(out_dir):

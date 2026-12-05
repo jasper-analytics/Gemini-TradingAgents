@@ -264,7 +264,74 @@ def backdrop_html(b):
             + vhtml)
 
 
-def build(out_dir, session, infos, watch_text="", backdrop=None, skipped=()):
+def vix_chart(b):
+    """Small SVG: the VIX's last 60 closes with the branch lines and zones (calm-down below, stress above)."""
+    bars = b.get("bars") or []
+    if len(bars) < 2:
+        return ""
+    W, H, L, R, T, Bm = 1120, 260, 60, 150, 16, 28
+    ks = [x for x in (b["lo"], b["hi"], b["settle"], b["brake"]) if x is not None]
+    vals = [x[4] for x in bars] + [x[2] for x in bars] + [x[3] for x in bars] + ks
+    lo_, hi_ = min(vals), max(vals)
+    pad = (hi_ - lo_) * 0.08 or 1
+    lo_, hi_ = lo_ - pad, hi_ + pad
+    pw = W - L - R
+    xs = lambda i: L + (i + 0.5) * pw / len(bars)
+    y = lambda v: T + (hi_ - v) / (hi_ - lo_) * (H - T - Bm)
+    e = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" font-family="Helvetica,Arial,sans-serif" font-size="11" '
+         f'role="img" aria-label="VIX closes with branch lines">', f'<rect width="{W}" height="{H}" fill="#ffffff"/>']
+    if b["lo"] is not None:
+        e.append(f'<rect x="{L}" y="{y(b["lo"]):.1f}" width="{pw}" height="{H - Bm - y(b["lo"]):.1f}" fill="#e8f5ee"/>')
+    if b["hi"] is not None:
+        e.append(f'<rect x="{L}" y="{T}" width="{pw}" height="{y(b["hi"]) - T:.1f}" fill="#fbeaea"/>')
+    for k, col, name, dash in ((b["lo"], "#1e8449", "calm-down line", ""), (b["hi"], "#c0392b", "stress line", ""),
+                               (b["settle"], "#159a7a", "settle", "4,3"), (b["brake"], "#b08900", "brake", "4,3")):
+        if k is None or not (lo_ <= k <= hi_):
+            continue
+        e.append(f'<line x1="{L}" y1="{y(k):.1f}" x2="{L + pw}" y2="{y(k):.1f}" stroke="{col}" stroke-width="1.3"'
+                 + (f' stroke-dasharray="{dash}"' if dash else "") + "/>")
+        e.append(f'<text x="{L + pw + 6}" y="{y(k) + 4:.1f}" fill="{col}">{name} {k:g}</text>')
+    pts = " ".join(f"{xs(i):.1f},{y(x[4]):.1f}" for i, x in enumerate(bars))
+    e.append(f'<polyline fill="none" stroke="#222" stroke-width="1.6" points="{pts}"/>')
+    e.append(f'<circle cx="{xs(len(bars) - 1):.1f}" cy="{y(bars[-1][4]):.1f}" r="3.5" fill="#222"/>')
+    for i in range(5):
+        v = lo_ + (hi_ - lo_) * i / 4
+        e.append(f'<text x="{L - 6}" y="{y(v) + 4:.1f}" text-anchor="end" fill="#666">{v:.1f}</text>')
+    for i in range(0, len(bars), 10):
+        e.append(f'<text x="{xs(i):.1f}" y="{H - 10}" text-anchor="middle" fill="#666">{esc(bars[i][0][5:])}</text>')
+    e.append("</svg>")
+    return "".join(e)
+
+
+def branch_html(b, cal, arm):
+    """The market-branch card: current branch, lines, confirmation rules, probes, calendar and what each branch arms."""
+    if not b:
+        return ("<p class='note'>No market branch: it needs a VIX map (vix-gex.webp / vix-vex.webp) from the last 7 days.</p>")
+    from . import branch as br
+    card = (f"<div class='card'><div class='kicker'>Market branch</div>"
+            f"<div class='big {esc(b['branch'])}'>{esc(b['label'].capitalize())}</div>"
+            f"<div>VIX close {b['close']:.2f} on {esc(b['date'])} · day {b['days']} (since {esc(b['since'])}) · "
+            f"calm-down line {b['lo']:g} · stress line {b['hi']:g}"
+            + (f" · brake {b['brake']:g}" if b["brake"] is not None else "") + (f" · settle {b['settle']:g}" if b["settle"] is not None else "")
+            + f"</div><div class='note'>Confirmed by {esc(br.rules_text(b))}. Lines from the VIX map of {esc(b['map'])}; "
+            "VIX options settle on that month's VIX future, so the lines are approximate.</div>"
+            + "".join(f"<div class='warn'>{esc(n)}</div>" for n in b["notes"])
+            + (f"<div class='note'>Probes today: none.</div>" if not any(n.startswith("probe") for n in b["notes"]) else "")
+            + "</div>")
+    cols = [("calm", "Calm-down"), ("chop", "Chop"), ("stress", "Stress")]
+    th = "".join(f"<th class='{'cur' if k == b['branch'] else ''}'>{esc(n)}{' (now)' if k == b['branch'] else ''}</th>" for k, n in cols)
+    n = max([len(arm.get(k) or []) for k, _ in cols] + [1])
+    trs = "".join("<tr>" + "".join(f"<td class='{'cur' if k == b['branch'] else ''}'>{esc((arm.get(k) or [''] * n)[i] if i < len(arm.get(k) or []) else '')}</td>"
+                                   for k, _ in cols) + "</tr>" for i in range(n))
+    armed = f"<h3>What each branch arms</h3><table class='armed'><tr>{th}</tr>{trs}</table>"
+    calh = ""
+    if cal:
+        calh = "<h3>Calendar</h3><div class='cal'>" + "".join(
+            f"<div><b>{d:%a} {d.day} {d:%b}</b><span>{esc(', '.join(labs))}</span></div>" for d, labs in cal) + "</div>"
+    return card + vix_chart(b) + armed + calh
+
+
+def build(out_dir, session, infos, watch_text="", backdrop=None, skipped=(), branch=None):
     from . import market
     blocks, tmpl = watch_blocks(watch_text)
     from .options_map import VOL_INDEXES
@@ -286,6 +353,7 @@ def build(out_dir, session, infos, watch_text="", backdrop=None, skipped=()):
            "<th>Biggest level change</th><th>Watch alerts</th><th>Last full run</th></tr>"
     ov = [f"<p class='note'>Session {esc(session)}. Tickers sorted by what needs attention: watch alerts, level changes, "
           "floor or ceiling within 0.5 ATR. Click a ticker for its tab.</p>",
+          "<h3>Market branch</h3>", branch_html(branch, _cal(out_dir, session, branch), _arm(out_dir, session)),
           "<h3>Market backdrop</h3>", backdrop_html(backdrop),
           "<h3>Indexes</h3><table>" + head + "".join(r[2] for r in rows_idx) + "</table>",
           "<h3>Tickers</h3><table>" + head + "".join(r[2] for r in rows_tk) + "</table>"]
@@ -304,7 +372,11 @@ def build(out_dir, session, infos, watch_text="", backdrop=None, skipped=()):
 .tabs button{{border:1px solid #ccc;background:#f7f7f7;padding:5px 10px;margin:2px;cursor:pointer;border-radius:4px}}
 .tabs button.on{{background:#222;color:#fff;border-color:#222}}.pane{{display:none}}.pane.on{{display:block}}
 .warn{{color:#a15c00}}.up{{color:#1e8449;font-weight:bold}}.down{{color:#c0392b;font-weight:bold}}
-pre{{white-space:pre-wrap}}.tabs button{{font:inherit}}</style></head><body>
+pre{{white-space:pre-wrap}}.tabs button{{font:inherit}}
+.card{{border:1px solid #ddd;border-radius:8px;padding:10px 14px;margin:8px 0}}.kicker{{color:#666;font-size:12px}}
+.big{{font-size:22px;font-weight:600}}.big.calm{{color:#1e8449}}.big.stress{{color:#c0392b}}.big.chop{{color:#555}}
+th.cur,td.cur{{background:#fff8e1}}.cal{{display:flex;flex-wrap:wrap;gap:8px}}
+.cal div{{border:1px solid #ddd;border-radius:6px;padding:6px 10px;min-width:120px}}.cal span{{display:block;color:#666;font-size:12px}}</style></head><body>
 <h1 style="margin:0 0 6px">Desk report · {esc(session)}</h1>
 <div class="tabs">{buttons}</div>
 {panes}
@@ -314,9 +386,25 @@ document.querySelectorAll('.tabs button').forEach(e=>e.classList.toggle('on',e.i
 show(decodeURIComponent(location.hash.slice(1)) || 'Overview');</script></body></html>"""
 
 
-def write(out_dir, session, infos, watch_text="", backdrop=None, skipped=()):
+def _cal(out_dir, session, b):
+    from . import branch as br
+    try:
+        return br.calendar(out_dir, session, b)
+    except Exception:
+        return []
+
+
+def _arm(out_dir, session):
+    from . import branch as br
+    try:
+        return br.armed(out_dir, session)
+    except Exception:
+        return {}
+
+
+def write(out_dir, session, infos, watch_text="", backdrop=None, skipped=(), branch=None):
     d = Path(out_dir) / "daily"
     d.mkdir(parents=True, exist_ok=True)
     p = d / f"{session}.html"
-    p.write_text(build(out_dir, session, infos, watch_text, backdrop, skipped), encoding="utf-8")
+    p.write_text(build(out_dir, session, infos, watch_text, backdrop, skipped, branch), encoding="utf-8")
     return str(p)

@@ -33,6 +33,7 @@ def test_window_backdrop_watch_and_mapscore(tmp_path):
     assert b["vix"]["pivot"] == 20 and "VIX (2026-12-04, 21.67)" in market.text(b)
     bars = [["2026-12-04", 0, 0, 0, 21.67, 0], ["2026-12-07", 0, 0, 0, 19.4, 0]]
     txt = "\n".join(watch.index_section(tmp_path, lambda s: bars, today="2026-12-08"))
-    assert "VIX: close 19.40 on 2026-12-07 · pivot 20 (-GEX)" in txt and "calm-down path is under way" in txt
+    assert "VIX: close 19.40 on 2026-12-07 · pivot 20 (-GEX) · settle 18 · next above 25" in txt
+    assert "Branch: CALM-DOWN (day 1, since 2026-12-07)" in txt and (tmp_path / "branch.csv").exists()
     from gemini_tradingagents import mapscore
     assert mapscore.logs(tmp_path) == []

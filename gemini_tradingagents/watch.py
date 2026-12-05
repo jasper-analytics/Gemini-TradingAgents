@@ -337,7 +337,8 @@ def index_section(out_dir, bars_fn, today=None):
         if (x["spot"] - x["king"]) * (c - x["king"]) < 0:
             alerts.append(f"crossed the King {x['king']:g} since the map (now {'above' if c > x['king'] else 'below'} it)")
         lines += [f"    ! {a}" for a in alerts]
-    vsym = (os.environ.get("GD_MARKET_VIX") or "VIX").upper()
+    from . import branch
+    vsym = branch.vix_symbol()
     vlog = market.latest(out_dir, vsym, today) if vsym else None
     v = market.vix_read(vlog) if vlog and vlog.get("use") else None
     if v:
@@ -348,12 +349,16 @@ def index_section(out_dir, bars_fn, today=None):
         if vb:
             c = vb[-1][4]
             near_up = [k for k in v["acc_above"] + ([v["brake"]] if v["brake"] else []) if k > c]
+            g = lambda k: "none" if k is None else f"{k:g}"
             lines.append(f"  {vsym}: close {c:.2f} on {vb[-1][0]} · pivot {v['pivot']:g} ({'-' if v['pivot_k'] < 0 else '+'}GEX) · "
-                         f"settle {v['settle'] if v['settle'] is not None else 'none'} · next above "
-                         f"{min(near_up) if near_up else 'none'} (map of {v['session']})")
-            if (v["spot"] - v["pivot"]) * (c - v["pivot"]) < 0:
-                lines.append(f"    ! crossed the pivot {v['pivot']:g} since the map (now {'above' if c > v['pivot'] else 'below'}): "
-                             + ("the calm-down path is under way" if c < v["pivot"] else "the stress path is under way"))
+                         f"settle {g(v['settle'])} · next above {g(min(near_up) if near_up else None)} (map of {v['session']})")
+            b = branch.state(out_dir, today, bars_fn)
+            if b:
+                lines += branch.text(b)
+                try:
+                    branch.record(out_dir, b)
+                except OSError:
+                    pass
     return (["Index levels (latest index maps; free):"] + lines + [""]) if lines else []
 
 
