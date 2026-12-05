@@ -24,6 +24,7 @@ where to put entry, stop and targets. It is never a reason to trade on its own: 
 The default 4-agent Vibe-Trading committee does not see it (that preset only takes a ticker).
 """
 import json
+import math
 import os
 import re
 from collections import defaultdict
@@ -406,7 +407,7 @@ def window_pct(last_close, atr):
     return round(max(5.0, min(cap, 120 * atr * math.sqrt(hold) / last_close)), 1)
 
 
-def read(llm, sym, last_close, paths=(), notes=(), as_of=None, dry_run=False, last_bar_date=None, atr=None):
+def read(llm, sym, last_close, paths=(), notes=(), as_of=None, dry_run=False, last_bar_date=None, atr=None, ranges=None):
     """Returns (checked read dict or None, stage dict for the report). One reader call per image; notes need no call."""
     images, ntext, files, mtimes = load(paths, notes)
     if not images and not ntext:
@@ -425,22 +426,42 @@ def read(llm, sym, last_close, paths=(), notes=(), as_of=None, dry_run=False, la
     sys_ = "You copy numbers from options-positioning charts exactly."
     parts, split_notes = [], []
     for n, img in enumerate(images, 1):
+        # a cropped image shows only part of the window: ask for (and split bands over) the strikes it really shows
+        rg = (ranges[n - 1] if ranges and n - 1 < len(ranges) else None) if last_close else None
+        ilo, ihi = (max(lo, rg["lo"]), min(hi, rg["hi"])) if rg else (lo, hi)
+        if rg and ihi <= ilo:
+            ilo, ihi = lo, hi
+        iprompt = prompt_for(f"{ilo:.2f}", f"{ihi:.2f}") if last_close else prompt
+        step = (rg or {}).get("step")
+        # a grid this big is cut off in one answer anyway (QQQ, Dec 4: two cut-off reads at $0.67 each): go to bands
+        big = bool(rg and rg.get("cells", 0) > int(os.environ.get("GD_READER_ONE_SHOT_CELLS", "600")) and not dry_run)
         try:
-            raw = parse_json(llm.ask("GEX/VEX reader", model, sys_, prompt, schema=SCHEMA, images=[img], max_output_tokens=mx))
+            raw = ({} if big else
+                   parse_json(llm.ask("GEX/VEX reader", model, sys_, iprompt, schema=SCHEMA, images=[img], max_output_tokens=mx)))
             if "map" not in raw and "cells" not in raw and not raw.get("dry_run") and last_close:
                 # a cut-off answer: a dense grid (QQQ: 1-point strikes, ~20 expiries) has too many cells for one answer.
                 # Read the same window again in bands of strikes, in parallel, and join them.
-                stage["raw"].append(raw)
+                if raw:
+                    stage["raw"].append(raw)
                 k = max(2, int(os.environ.get("GD_READER_BANDS", "3")))
-                edges = [lo + (hi - lo) * i / k for i in range(k + 1)]
+                if step:                     # bands of at most GD_READER_BAND_STRIKES (12) strikes each
+                    per = max(4, int(os.environ.get("GD_READER_BAND_STRIKES", "12")))
+                    k = max(k, math.ceil((ihi - ilo) / step / per))
+                edges = [ilo + (ihi - ilo) * i / k for i in range(k + 1)]
                 bands = [(f"{edges[i]:.2f}", f"{edges[i + 1]:.2f}") for i in range(k)]
                 from concurrent.futures import ThreadPoolExecutor
                 with ThreadPoolExecutor(max_workers=k) as ex:
                     outs = list(ex.map(lambda ab: parse_json(llm.ask(f"GEX/VEX reader (strikes {ab[0]}-{ab[1]})", model, sys_,
                                                                      prompt_for(*ab), schema=SCHEMA, images=[img],
                                                                      max_output_tokens=mx)), bands))
-                ok = [(b, o) for b, o in zip(bands, outs) if "map" in o or "cells" in o]
-                missing = [f"{a}-{b}" for (a, b), o in zip(bands, outs) if not ("map" in o or "cells" in o)]
+                def thin(ab, o):
+                    """A band answer that copied strikes for under 30% of its rows: empty in all but name."""
+                    if not step:
+                        return False
+                    got = {str(c.get("strike")) for c in o.get("cells") or []}
+                    return len(got) < 0.3 * max(1.0, (float(ab[1]) - float(ab[0])) / step)
+                ok = [(b, o) for b, o in zip(bands, outs) if ("map" in o or "cells" in o) and not thin(b, o)]
+                missing = [f"{a}-{b}" for (a, b), o in zip(bands, outs) if not ("map" in o or "cells" in o) or thin((a, b), o)]
                 if ok:
                     raw = dict(ok[0][1])
                     seen, cells_ = set(), []

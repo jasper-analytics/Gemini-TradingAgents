@@ -102,13 +102,14 @@ def grid(im):
     return int(rows[0][0] - pitch / 2), centers, spot, pitch
 
 
-def crop(path, out_path, sym, spot, window_pct):
-    """Write a cropped copy; returns (path to give the reader, notes)."""
+def crop(path, out_path, sym, spot, window_pct, with_range=False):
+    """Write a cropped copy; returns (path to give the reader, notes), plus the strike range it shows when with_range."""
     from PIL import Image
     im = Image.open(path).convert("RGB")
     g = grid(im)
     if not g:
-        return str(path), [f"{Path(path).name}: layout not recognised (no price box found); read uncropped"]
+        out = str(path), [f"{Path(path).name}: layout not recognised (no price box found); read uncropped"]
+        return (*out, None) if with_range else out
     top, centers, s, pitch = g
     W, H = im.size
     step = step_for(sym, spot)
@@ -149,8 +150,9 @@ def crop(path, out_path, sym, spot, window_pct):
     if beyond:
         notes.append(f"{Path(path).name}: highlighted big node(s) beyond the read window (about "
                      + ", ".join(f"{(s - i) * step:+g}" for i in sorted(beyond)[:4]) + " points from spot): not read either way")
+    rng = (round(spot - (hi - s) * step, 2), round(spot + (s - lo) * step, 2))     # rows run from the highest strike down
     if lo == 0 and hi == len(centers) - 1:
-        return str(path), notes
+        return (str(path), notes, None) if with_range else (str(path), notes)
     y0, y1 = band(lo)[0], min(H, band(hi)[1] + 1)
     out = Image.new("RGB", (W, top + (y1 - y0)), (10, 10, 10))
     out.paste(im.crop((0, 0, W, top)), (0, 0))
@@ -159,21 +161,26 @@ def crop(path, out_path, sym, spot, window_pct):
     out.save(out_path)
     notes.append(f"{Path(path).name}: cropped to {hi - lo + 1} of {len(centers)} strikes x {cols or '?'} expiries "
                  f"(about +/-{half * step:g} points, step {step:g}; read window {window_pct:g}%)")
-    return str(out_path), notes
+    rinfo = {"lo": rng[0], "hi": rng[1], "step": step, "cells": (hi - lo + 1) * (cols or 0)}
+    return (str(out_path), notes, rinfo) if with_range else (str(out_path), notes)
 
 
-def prepare(sym, paths, spot, window_pct, out_dir):
-    """Crop every screenshot of one ticker (GD_AUTOCROP=0 turns it off). Never fails: on any error, the originals."""
+def prepare(sym, paths, spot, window_pct, out_dir, with_ranges=False):
+    """Crop every screenshot of one ticker (GD_AUTOCROP=0 turns it off). Never fails: on any error, the originals.
+    with_ranges: also return, per image, the strike range it shows ({lo, hi, step} or None when not cropped)."""
     if (os.environ.get("GD_AUTOCROP") or "1").strip() in ("0", "false", "no") or not spot:
-        return list(paths), []
-    new, notes = [], []
+        return (list(paths), [], [None] * len(paths)) if with_ranges else (list(paths), [])
+    new, notes, ranges = [], [], []
     for p in paths:
         try:
-            q, n = crop(p, Path(out_dir) / "heatmaps" / "cropped" / (Path(p).stem + ".png"), sym, spot, window_pct)
+            q, n, r = crop(p, Path(out_dir) / "heatmaps" / "cropped" / (Path(p).stem + ".png"), sym, spot, window_pct,
+                           with_range=True)
         except ImportError:
-            return list(paths), ["screenshots not cropped: Pillow is missing (.venv/bin/pip install pillow)"]
+            out = list(paths), ["screenshots not cropped: Pillow is missing (.venv/bin/pip install pillow)"]
+            return (*out, [None] * len(paths)) if with_ranges else out
         except Exception as e:
-            q, n = str(p), [f"{Path(p).name}: not cropped ({type(e).__name__}: {str(e)[:100]})"]
+            q, n, r = str(p), [f"{Path(p).name}: not cropped ({type(e).__name__}: {str(e)[:100]})"], None
         new.append(q)
         notes += n
-    return new, notes
+        ranges.append(r)
+    return (new, notes, ranges) if with_ranges else (new, notes)

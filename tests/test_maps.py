@@ -41,7 +41,7 @@ def test_run_map_logs_compares_and_updates_watch_state(tmp_path, monkeypatch):
     (tmp_path / "watch" / "QQQ.json").write_text(json.dumps({"symbol": "QQQ", "strategies": []}), encoding="utf-8")
     bars = bars_seq([(99, 100)] * 40)
 
-    def fake_read(llm, sym, last, paths, notes, as_of, last_bar_date=None, atr=None):
+    def fake_read(llm, sym, last, paths, notes, as_of, last_bar_date=None, atr=None, ranges=None):
         f = gexmap.features(cells(2), last, "2026-12-03", atr, hold_days=10)
         return {"use": True, "session": "2026-12-03", "as_of": "2026-12-03T16:00-05:00", "cells": cells(2), "features": f,
                 "warnings": [], "computed": {}, "buckets": {}}, {"status": "ok (used)"}
@@ -146,3 +146,50 @@ def test_yahoo_row_without_a_close_is_finished_from_meta(monkeypatch):
     assert bars[-1][0] == "2026-12-01" and bars[-1][4] == 351.2 and bars[-1][3] == 348.45
     monkeypatch.setattr(data, "_get", lambda url: payload(1796144400))      # Dec 1 12:00 New York: still open
     assert data.daily_bars("AAPL")[-1][0] == "2026-11-30"
+
+
+def test_bands_cover_the_cropped_strikes_and_thin_bands_count_as_not_read(tmp_path, monkeypatch):
+    # QQQ Dec 4: the image showed about 629-679 but bands were cut from the 589-720 window; the middle band came back
+    # nearly empty and nothing said so
+    import json as _j
+    monkeypatch.delenv("GD_GEX_WINDOW_PCT", raising=False)
+    img = tmp_path / "qqq-gex.png"
+    img.write_bytes(b"\x89PNG fake")
+    asked = []
+
+    class L:
+        def ask(self, role, model, system, prompt, json_mode=False, schema=None, images=None, max_output_tokens=None):
+            asked.append((role, prompt))
+            if role == "GEX/VEX reader":
+                return '{"map": {"kind": "GEX"}, "cells": [{"strike": 650, "val'                       # cut off
+            lo, hi = [float(x) for x in role.split("strikes ")[1].rstrip(")").split("-")]
+            n = 1 if lo < 640 else int(hi - lo)                       # the lowest band copies a single strike: thin
+            cells = [{"kind": "GEX", "strike": round(lo) + i, "expiry": "2026-12-18", "value_k": 100} for i in range(n)]
+            return _j.dumps({"maps": [{"kind": "GEX", "ticker": "QQQ", "as_of": None}], "cells": cells,
+                             "gamma_regime": "positive", "read_confidence": "high"})
+    r, _ = options_map.read(L(), "QQQ", 654.0, [str(img)], as_of="2026-12-04 16:00 ET", last_bar_date="2026-12-04", atr=18.7,
+                            ranges=[{"lo": 629.0, "hi": 679.0, "step": 1}])
+    assert "629.00" in asked[0][1] and "679.00" in asked[0][1]               # the first read asks for the image's strikes
+    bands = [a[0] for a in asked[1:]]
+    assert len(bands) == 5 and bands[0].endswith("(strikes 629.00-639.00)")   # 50 strikes / 12 per band -> 5 bands
+    assert any("read in 5 strike bands; NOT READ: strikes 629.00-639.00" in w for w in r["warnings"])
+
+
+def test_a_big_cropped_grid_goes_straight_to_bands(tmp_path, monkeypatch):
+    import json as _j
+    monkeypatch.delenv("GD_GEX_WINDOW_PCT", raising=False)
+    img = tmp_path / "qqq-vex.png"
+    img.write_bytes(b"\x89PNG fake")
+    asked = []
+
+    class L:
+        def ask(self, role, model, system, prompt, json_mode=False, schema=None, images=None, max_output_tokens=None):
+            asked.append(role)
+            lo, hi = [float(x) for x in role.split("strikes ")[1].rstrip(")").split("-")]
+            return _j.dumps({"maps": [{"kind": "VEX", "ticker": "QQQ", "as_of": None}], "gamma_regime": "positive",
+                             "cells": [{"kind": "VEX", "strike": round(lo) + i, "expiry": "2026-12-18", "value_k": 1}
+                                       for i in range(int(hi - lo))], "read_confidence": "high"})
+    r, _ = options_map.read(L(), "QQQ", 654.0, [str(img)], as_of="2026-12-04 16:00 ET", last_bar_date="2026-12-04", atr=18.7,
+                            ranges=[{"lo": 629.0, "hi": 679.0, "step": 1, "cells": 51 * 19}])
+    assert all("strikes" in a for a in asked) and len(asked) == 5          # no whole-image read first
+    assert any("read in 5 strike bands" in w for w in r["warnings"]) and not any("NOT READ" in w for w in r["warnings"])

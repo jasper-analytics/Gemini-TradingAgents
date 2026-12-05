@@ -120,11 +120,13 @@ def run(llm, sym, out_dir, capital=10_000, dry_run=False, only=None, deep=False,
     gmap, gstage = (None, None)
     if gex:
         from . import autocrop
-        gpaths, crop_notes = (autocrop.prepare(sym, gex.get("paths", ()), m.get("last_close"),
-                                               options_map.window_pct(m.get("last_close"), m.get("atr14")), out_dir)
-                              if not dry_run else (list(gex.get("paths", ())), []))
+        gpaths, crop_notes, granges = (autocrop.prepare(sym, gex.get("paths", ()), m.get("last_close"),
+                                                        options_map.window_pct(m.get("last_close"), m.get("atr14")), out_dir,
+                                                        with_ranges=True)
+                                       if not dry_run else (list(gex.get("paths", ())), [], None))
         gmap, gstage = options_map.read(llm, sym, m.get("last_close"), gpaths, gex.get("notes", ()),
-                                        gex.get("as_of"), dry_run, last_bar_date=m.get("date"), atr=m.get("atr14"))
+                                        gex.get("as_of"), dry_run, last_bar_date=m.get("date"), atr=m.get("atr14"),
+                                        ranges=granges)
         if gmap is not None and crop_notes:
             gmap["warnings"] = list(gmap.get("warnings") or []) + crop_notes
     if gstage and gstage.get("raw"):   # Gemini's raw answer, to compare with your screenshot
