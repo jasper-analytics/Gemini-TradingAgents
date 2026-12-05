@@ -460,8 +460,26 @@ def read(llm, sym, last_close, paths=(), notes=(), as_of=None, dry_run=False, la
                         return False
                     got = {str(c.get("strike")) for c in o.get("cells") or []}
                     return len(got) < 0.3 * max(1.0, (float(ab[1]) - float(ab[0])) / step)
-                ok = [(b, o) for b, o in zip(bands, outs) if ("map" in o or "cells" in o) and not thin(b, o)]
-                missing = [f"{a}-{b}" for (a, b), o in zip(bands, outs) if not ("map" in o or "cells" in o) or thin((a, b), o)]
+                def bad(ab, o):
+                    return not ("map" in o or "cells" in o) or thin(ab, o)
+                retry = [i for i, (b, o) in enumerate(zip(bands, outs)) if bad(b, o)]
+                if retry:                    # one more try for a failed or near-empty band (a lapse more often than a limit)
+                    with ThreadPoolExecutor(max_workers=len(retry)) as ex:
+                        again = list(ex.map(lambda i: parse_json(llm.ask(
+                            f"GEX/VEX reader (strikes {bands[i][0]}-{bands[i][1]}, retry)", model, sys_,
+                            prompt_for(*bands[i]) + "\n\nCopy every non-zero cell in EVERY expiry column for each strike in "
+                            "this range; most rows here have values.", schema=SCHEMA, images=[img], max_output_tokens=mx)), retry))
+                    for i, o in zip(retry, again):
+                        if not bad(bands[i], o):
+                            outs[i] = o
+
+                def why(ab, o):
+                    if not ("map" in o or "cells" in o):
+                        return "answer cut off or unreadable"
+                    got = len({str(c.get("strike")) for c in o.get("cells") or []})
+                    return f"copied {got} of about {round((float(ab[1]) - float(ab[0])) / step)} strikes"
+                ok = [(b, o) for b, o in zip(bands, outs) if not bad(b, o)]
+                missing = [f"{a}-{b} ({why((a, b), o)})" for (a, b), o in zip(bands, outs) if bad((a, b), o)]
                 if ok:
                     raw = dict(ok[0][1])
                     seen, cells_ = set(), []

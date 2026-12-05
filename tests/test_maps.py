@@ -108,17 +108,18 @@ def test_cut_off_answer_is_reread_in_strike_bands(tmp_path, monkeypatch):
             asked.append((role, max_output_tokens))
             if role == "GEX/VEX reader":
                 return '{"map": {"kind": "GEX"}, "cells": [{"strike": 600, "expiry": "2026-12-18", "val'   # cut off
-            if role.endswith("(strikes 588.60-611.40)"):
-                return "{broken"                                                                    # one band fails
+            if "(strikes 588.60-611.40" in role:
+                return "{broken"                                                       # one band fails, and its retry
             return _j.dumps({"maps": [{"kind": "GEX", "ticker": "QQQ", "as_of": None}], "cells": [
                 {"kind": "GEX", "strike": 600, "expiry": "2026-12-18", "value_k": 500},
                 {"kind": "GEX", "strike": 600, "expiry": "2026-12-18", "value_k": 500}], "gamma_regime": "positive",
                 "read_confidence": "high"})
     r, stage = options_map.read(L(), "QQQ", 600.0, [str(img)], as_of="2026-11-30 16:00 ET", last_bar_date="2026-11-30", atr=9.0)
     roles = [a[0] for a in asked]
-    assert roles[0] == "GEX/VEX reader" and len(roles) == 4 and asked[0][1] == 65536
-    assert sorted(roles[1:]) == sorted(["GEX/VEX reader (strikes 565.80-588.60)", "GEX/VEX reader (strikes 588.60-611.40)",
-                                        "GEX/VEX reader (strikes 611.40-634.20)"])
+    assert roles[0] == "GEX/VEX reader" and len(roles) == 5 and asked[0][1] == 65536
+    assert sorted(roles[1:4]) == sorted(["GEX/VEX reader (strikes 565.80-588.60)", "GEX/VEX reader (strikes 588.60-611.40)",
+                                         "GEX/VEX reader (strikes 611.40-634.20)"])
+    assert roles[4] == "GEX/VEX reader (strikes 588.60-611.40, retry)"
     assert len(r["cells"]) == 1                                   # duplicates across bands dropped
     assert any("read in 3 strike bands; NOT READ: strikes 588.60-611.40" in w for w in r["warnings"])
 
@@ -162,17 +163,19 @@ def test_bands_cover_the_cropped_strikes_and_thin_bands_count_as_not_read(tmp_pa
             asked.append((role, prompt))
             if role == "GEX/VEX reader":
                 return '{"map": {"kind": "GEX"}, "cells": [{"strike": 650, "val'                       # cut off
-            lo, hi = [float(x) for x in role.split("strikes ")[1].rstrip(")").split("-")]
-            n = 1 if lo < 640 else int(hi - lo)                       # the lowest band copies a single strike: thin
+            lo, hi = [float(x) for x in role.split("strikes ")[1].split(")")[0].split(",")[0].split("-")]
+            n = 1 if lo < 635 else int(hi - lo)                       # the lowest band copies a single strike: thin
             cells = [{"kind": "GEX", "strike": round(lo) + i, "expiry": "2026-12-18", "value_k": 100} for i in range(n)]
             return _j.dumps({"maps": [{"kind": "GEX", "ticker": "QQQ", "as_of": None}], "cells": cells,
                              "gamma_regime": "positive", "read_confidence": "high"})
     r, _ = options_map.read(L(), "QQQ", 654.0, [str(img)], as_of="2026-12-04 16:00 ET", last_bar_date="2026-12-04", atr=18.7,
                             ranges=[{"lo": 629.0, "hi": 679.0, "step": 1}])
     assert "629.00" in asked[0][1] and "679.00" in asked[0][1]               # the first read asks for the image's strikes
-    bands = [a[0] for a in asked[1:]]
+    bands = [a[0] for a in asked[1:6]]
     assert len(bands) == 5 and bands[0].endswith("(strikes 629.00-639.00)")   # 50 strikes / 12 per band -> 5 bands
-    assert any("read in 5 strike bands; NOT READ: strikes 629.00-639.00" in w for w in r["warnings"])
+    assert asked[6][0].endswith("(strikes 629.00-639.00, retry)") and len(asked) == 7
+    assert any("read in 5 strike bands; NOT READ: strikes 629.00-639.00 (copied 1 of about 10 strikes)" in w
+               for w in r["warnings"])
 
 
 def test_a_big_cropped_grid_goes_straight_to_bands(tmp_path, monkeypatch):
@@ -193,3 +196,22 @@ def test_a_big_cropped_grid_goes_straight_to_bands(tmp_path, monkeypatch):
                             ranges=[{"lo": 629.0, "hi": 679.0, "step": 1, "cells": 51 * 19}])
     assert all("strikes" in a for a in asked) and len(asked) == 5          # no whole-image read first
     assert any("read in 5 strike bands" in w for w in r["warnings"]) and not any("NOT READ" in w for w in r["warnings"])
+
+
+def test_a_failed_band_that_succeeds_on_retry_is_used(tmp_path, monkeypatch):
+    import json as _j
+    monkeypatch.delenv("GD_GEX_WINDOW_PCT", raising=False)
+    img = tmp_path / "qqq-vex.png"
+    img.write_bytes(b"\x89PNG fake")
+
+    class L:
+        def ask(self, role, model, system, prompt, json_mode=False, schema=None, images=None, max_output_tokens=None):
+            lo, hi = [float(x) for x in role.split("strikes ")[1].split(")")[0].split(",")[0].split("-")]
+            if lo > 660 and "retry" not in role:
+                return '{"maps": [{"kind": "VEX"}], "cells": [{"strike": 661, "val'          # cut off the first time
+            return _j.dumps({"maps": [{"kind": "VEX", "ticker": "QQQ", "as_of": None}], "gamma_regime": "positive",
+                             "cells": [{"kind": "VEX", "strike": round(lo) + i, "expiry": "2026-12-18", "value_k": 1}
+                                       for i in range(int(hi - lo))], "read_confidence": "high"})
+    r, _ = options_map.read(L(), "QQQ", 654.0, [str(img)], as_of="2026-12-04 16:00 ET", last_bar_date="2026-12-04", atr=18.7,
+                            ranges=[{"lo": 629.0, "hi": 679.0, "step": 1, "cells": 51 * 19}])
+    assert not any("NOT READ" in w for w in r["warnings"]) and any(c["strike"] >= 670 for c in r["cells"])
