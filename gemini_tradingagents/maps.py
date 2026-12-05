@@ -140,7 +140,8 @@ def run_map_info(llm, sym, paths, as_of=None, out_dir="reports", bars=None, vix_
         err = (stage or {}).get("stderr") or ""
         return ((f"{sym}: map not read ({(stage or {}).get('status', 'no images')})" + (f"\n  error: {err[:400]}" if err else "")
                 + ("\n  (a timeout or a cut-off answer usually means too many cells: try GD_GEX_WINDOW_PCT=5 or a "
-                   "screenshot with fewer expiries)" if err else "")), {"symbol": sym, "ok": False})
+                   "screenshot with fewer expiries)" if err else "")),
+                {"symbol": sym, "ok": False, "reason": (stage or {}).get("status", "no images") + (f": {err[:200]}" if err else "")})
     if vix_closes is None:
         try:
             vix_closes = [b[4] for b in finished_bars(data.VIX, list(data.vix_bars()))[0]]
@@ -257,7 +258,8 @@ def daily(llm, session, out_dir="reports", time_et="16:00", symbols=None, now=No
                 res = sym, None, e
             if progress:
                 ok = res[2] is None and (res[1] or {}).get("ok")
-                progress(f"  {sym}: {'read' if ok else 'not read'} in {(time.time() - t0) / 60:.1f} min · reader cost so far "
+                why = "" if ok else f" ({str(res[2])[:120] if res[2] is not None else (res[1] or {}).get('reason') or 'no reason given'})"
+                progress(f"  {sym}: {'read' if ok else 'not read'}{why} in {(time.time() - t0) / 60:.1f} min · reader cost so far "
                          f"${spent() - cost0:.2f}")
             return res
         with ThreadPoolExecutor(max_workers=len(batch)) as ex:
@@ -265,7 +267,9 @@ def daily(llm, session, out_dir="reports", time_et="16:00", symbols=None, now=No
                 if err is not None:
                     out.append(f"## {sym}: failed ({str(err)[:200]})")
                 elif not info.get("ok"):
-                    out.append(f"## {sym}: map not read")
+                    out.append(f"## {sym}: map not read ({info.get('reason') or 'no reason given'}); "
+                               f"retry this one with: gemini-tradingagents map {sym} --gex <gex file> --gex <vex file> "
+                               f"--gex-asof \"{session} {time_et} ET\"")
                 else:
                     infos[sym] = info
     for sym in report.order(list(infos)):

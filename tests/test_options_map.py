@@ -262,3 +262,9 @@ def test_empty_read_gets_one_retry(monkeypatch, tmp_path):
     r = desk.run(llm, "TEST", _tmp(), gex={"paths": [_png(tmp_path)], "notes": [], "as_of": None})
     assert [c[0] for c in llm.calls][:2] == ["GEX/VEX reader", "GEX/VEX reader (retry)"]
     assert r["options_map"]["computed"]["GEX"]["cells"] == 1
+
+
+def test_norm_ticker_drops_a_price_read_with_it():
+    assert options_map._norm_ticker("NVDA  138.81") == "NVDA"
+    assert options_map._norm_ticker("GOOGL $285.39 -6.32 (-2.17%)") == "GOOGL"
+    assert options_map._norm_ticker("BRK.B") == "BRK.B"

@@ -9,7 +9,11 @@ A scenario is a JSON file in reports/scenarios/ (GD_SCENARIO_DIR). It holds:
                                         size) at `strike`
   breaks  checks that end the scenario when met
   plays   what to do when `when` (a list of check ids) are all met: instrument (shares, call, put), the stop as an index
-          close past a level, a target level, and a time stop. Entry is the next session's open.
+          close past a level, a target level, and a time stop. Entry is the next session's open. Optional:
+            exit_if   extra close conditions on other symbols that also end the play (e.g. a VIX close below 20)
+            group     plays in one group are alternatives: the first to trigger is taken, the rest are skipped
+            spread    a debit spread to show in the sizing, e.g. "135/120"
+            budget    USD for the play, when less than the position cap
 
 Everything is recomputed from the bars each time, so the record never drifts: a check is met on the first date it
 holds (inside its window, after its `after` check). A play's outcome is followed on the underlying: stop on a close
@@ -115,9 +119,16 @@ def play_outcome(p, met, bars_fn, cache, asof):
     entry = bars[0][1]
     long_ = p.get("direction", "up") == "up"
     stop, tgt, ts = p.get("stop"), p.get("target"), p.get("time_stop") or "9999"
+    extra = [(x, {r[0]: r for r in _bars_for(x["sym"], bars_fn, cache, asof)}) for x in p.get("exit_if") or []]
     for b in bars:
         if stop is not None and ((b[4] < stop) if long_ else (b[4] > stop)):
             return _done("stopped", trig, entry, b, b[4], long_)
+        for x, by_date in extra:
+            o = by_date.get(b[0])
+            if o and ((o[4] > x["level"]) if x["kind"] == "close_above" else (o[4] < x["level"])):
+                r = _done("stopped", trig, entry, b, b[4], long_)
+                r["detail"] += f"; {x['sym']} closed {o[4]:,.2f}"
+                return r
         if tgt is not None and ((b[2] >= tgt) if long_ else (b[3] <= tgt)):
             return _done("target", trig, entry, b, tgt, long_)
         if b[0] >= ts:
@@ -138,13 +149,17 @@ def sizing(p, capital, price=None):
     """Plain sizing under the account's rules: shares up to the position cap; options via the translator."""
     from .rules import mandate
     pos = capital * mandate()["max_position_pct"] / 100
+    if p.get("budget"):
+        pos = min(pos, float(p["budget"]))
     inst = p.get("instrument", "shares")
     if inst == "shares":
         px = price or p.get("ref_price")
         return (f"up to ${pos:,.0f} ({mandate()['max_position_pct']:g}% of ${capital:,.0f})"
                 + (f", about {pos / px:,.1f} shares at {px:,.2f}" if px else ""))
     exp = (f"expiry: {p['expiry']}" + (f" ({p['expiry_why']})" if p.get("expiry_why") else "") + "; ") if p.get("expiry") else ""
-    return (f"one {inst} if its premium fits ${pos:,.0f}; {exp}size it on the day (replace --entry with the trigger day's "
+    what = (f"{p['spread']} {inst} spreads (buy the first strike, sell the second) up to ${pos:,.0f}; the translator's Pro "
+            f"spread line prices them" if p.get("spread") else f"one {inst} if its premium fits ${pos:,.0f}")
+    return (f"{what}; {exp}size it on the day (replace --entry with the trigger day's "
             f"close): gemini-tradingagents options "
             f"{p.get('options_symbol') or p.get('underlying')} --side {'long' if p.get('direction', 'up') == 'up' else 'short'} "
             f"--entry {p.get('entry_ref', '<price>')} --stop {p.get('stop_vehicle', p.get('stop'))} "
@@ -177,6 +192,17 @@ def evaluate(s, out_dir, asof, bars_fn, capital=None):
         if p.get("instrument", "shares") == "shares":
             px = (_bars_for(p.get("symbol"), bars_fn, cache, asof) or [[None] * 5])[-1][4]
         plays.append({**p, **{"outcome": o, "sizing": sizing(p, capital, px)}})
+    taken = {}
+    for p in sorted((p for p in plays if p.get("group") and p["outcome"].get("trigger")),
+                    key=lambda p: p["outcome"]["trigger"]):         # stable: same day keeps file order
+        g = p["group"]
+        if g in taken:
+            p["outcome"] = {"state": "skipped", "detail": f"the {g} leg was taken by {taken[g]}"}
+        else:
+            taken[g] = p.get("label", p.get("id"))
+    for p in plays:
+        if p.get("group") in taken and p["outcome"]["state"] == "waiting":
+            p["outcome"] = {"state": "skipped", "detail": f"the {p['group']} leg was taken by {taken[p['group']]}"}
     names = {c["id"]: (c.get("label") or c["id"]) for c in s.get("checks") or []}
     plain = lambda t: t if not t.startswith("waits for: ") else "waits for: " + "; ".join(
         names.get(x.strip(), x.strip()) for x in t[len("waits for: "):].split(","))

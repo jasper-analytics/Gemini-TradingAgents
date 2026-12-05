@@ -145,6 +145,7 @@ def _norm_ticker(t):
     t = re.sub(r"[$]", "", str(t or "").upper()).strip()
     t = re.sub(r"\s+(US\s+)?(EQUITY|EQ|STOCK)$", "", t)
     t = re.sub(r"(\s+US|\.US)$", "", t)
+    t = re.sub(r"\s+[-+(]?[\d,.]+%?\)?(\s.*)?$", "", t)   # a price read along with the ticker ("NVDA  138.81")
     return t.strip()
 
 

@@ -92,3 +92,20 @@ def test_find_pairs_prefers_the_heatmaps_folder(tmp_path, monkeypatch):
     (other / "nvda-vex.png").write_bytes(b"x")
     monkeypatch.setenv("GD_HEATMAP_DIR", str(other))
     assert set(maps.find_pairs(tmp_path)) == {"SPX", "AAPL", "NVDA"}
+
+
+def test_daily_says_why_a_map_was_not_read(tmp_path):
+    for name in ("googl-gex.webp", "googl-vex.webp"):
+        (tmp_path / name).write_bytes(b"x")
+
+    def fake_run(llm, sym, files, as_of, out_dir):
+        return "", {"symbol": sym, "ok": False, "reason": "failed on image 1: not used: 503 overloaded"}
+
+    class L:
+        class usage:
+            rows = []
+    said = []
+    out = maps.daily(L(), "2026-12-04", tmp_path, run=fake_run, watch_fn=lambda d: "", progress=said.append)
+    assert "  GOOGL: not read (failed on image 1: not used: 503 overloaded) in " in said[1]
+    assert "## GOOGL: map not read (failed on image 1: not used: 503 overloaded); retry this one with: " \
+           "gemini-tradingagents map GOOGL --gex <gex file> --gex <vex file> --gex-asof \"2026-12-04 16:00 ET\"" in out

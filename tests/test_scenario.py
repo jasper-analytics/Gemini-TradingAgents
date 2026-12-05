@@ -90,8 +90,8 @@ def test_report_section_and_cli(tmp_path):
     h = scenario.html(r, report.esc, report.fd)
     assert scenario.evaluate_all(tmp_path, "2026-12-21", bars)[0]["status"] == "expired"
     assert "Dip then pin" in h and "✓" in h and "Stop (index close)" in h and "SPX close below 7,085" in h
-    assert scenario.install_examples(tmp_path / "x") == [EX.name] and scenario.install_examples(tmp_path / "x") == []
-    assert scenario.install_examples(tmp_path / "x", force=True) == [EX.name]
+    assert scenario.install_examples(tmp_path / "x") == sorted([EX.name, "edge-triggers-2026-12.json"]) and scenario.install_examples(tmp_path / "x") == []
+    assert scenario.install_examples(tmp_path / "x", force=True) == sorted([EX.name, "edge-triggers-2026-12.json"])
 
 
 def test_levels_sizing_across_the_desk(monkeypatch):
@@ -115,3 +115,54 @@ def test_cli_knows_the_scenario_command(tmp_path, monkeypatch, capsys):
     assert cli.main(["--out", str(tmp_path), "scenario", "--init"]) == 0
     out = capsys.readouterr().out
     assert "Copied into" in out and (tmp_path / "scenarios" / EX.name).exists()
+
+
+EDGE = Path(scenario.__file__).parent / "scenarios" / "edge-triggers-2026-12.json"
+NVDA = [138.8, 136.0, 134.0, 131.0, 128.0, 124.5, 126.0, 127.0, 128.0, 129.0, 130.0]
+GOOGL = [285.4, 283.0, 279.0, 276.0, 272.0, 268.0, 270.0, 272.0, 274.0, 276.0, 278.0]
+
+
+def edge_bars(sym):
+    c = {"NVDA": NVDA, "GOOGL": GOOGL, "SPX": SPX, "VIX": VIX}[sym]
+    return [B(d, (c[i - 1] if i else c[0]), max(c[i], c[i - 1] if i else c[0]), min(c[i], c[i - 1] if i else c[0]), c[i])
+            for i, d in enumerate(DAYS)]
+
+
+def edge_setup(tmp, edit=None):
+    d = tmp / "scenarios"
+    d.mkdir()
+    s = json.loads(EDGE.read_text())
+    if edit:
+        edit(s)
+    (d / EDGE.name).write_text(json.dumps(s))
+
+
+def test_edge_triggers_group_takes_the_first_dip_play(tmp_path, monkeypatch):
+    monkeypatch.setenv("GD_CAPITAL", "2000")
+    monkeypatch.setenv("GD_MAX_POSITION_PCT", "100")
+    edge_setup(tmp_path)
+    r = scenario.evaluate_all(tmp_path, "2026-12-18", edge_bars)[0]
+    met = {c["id"]: c["met"] for c in r["checks"]}
+    assert met["nvda_below_135"] == "2026-12-08" and met["googl_below_280"] == "2026-12-08"
+    assert met["spx_above_7350"] == "2026-12-15" and met["googl_above_300"] is None
+    plays = {p["id"]: p for p in r["plays"]}
+    assert plays["dip_nvda_put"]["outcome"]["state"] == "target"                  # same day: file order wins
+    assert plays["dip_googl_put"]["outcome"]["state"] == "skipped"
+    assert "taken by Dip: NVDA put spread" in plays["dip_googl_put"]["outcome"]["detail"]
+    assert plays["pin_googl_call"]["outcome"]["state"] == "skipped"                 # the XSP call took the pin leg
+    assert plays["pin_xsp_call"]["outcome"]["state"] == "time stop"           # closes peak at 7,495
+    s = plays["dip_nvda_put"]["sizing"]
+    assert "135/120 put spreads" in s and "up to $1,400" in s and "expiry: Fri 15 Jan 2027" in s
+    assert "up to $700" in plays["pin_xsp_call"]["sizing"]
+
+
+def test_exit_if_stops_a_play_on_another_symbols_close(tmp_path, monkeypatch):
+    monkeypatch.setenv("GD_CAPITAL", "2000")
+    monkeypatch.setenv("GD_MAX_POSITION_PCT", "100")
+
+    def edit(s):                    # target out of reach, so the VIX close below 20 on Dec 15 ends the NVDA put
+        s["plays"][0]["target"] = 100
+    edge_setup(tmp_path, edit)
+    r = scenario.evaluate_all(tmp_path, "2026-12-18", edge_bars)[0]
+    o = next(p for p in r["plays"] if p["id"] == "dip_nvda_put")["outcome"]
+    assert o["state"] == "stopped" and o["exit_date"] == "2026-12-15" and "VIX closed 19.70" in o["detail"]
