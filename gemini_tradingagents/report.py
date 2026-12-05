@@ -231,7 +231,25 @@ def fold(summary, inner, open_=False):
 IMPORTANT = ("cropped out", "did not fit", "not read", "low confidence", "cut off", "not checked", "beyond the read window")
 
 
+def merge_pairs(ws):
+    """'x-gex.webp: same text' and 'x-vex.webp: same text' -> one line naming both images."""
+    out, seen = [], {}
+    for w in ws or []:
+        m = re.match(r"^(\S+-(?:gex|vex)\.\w+): (.*)$", w)
+        if not m:
+            out.append(w)
+            continue
+        if m.group(2) in seen:
+            i = seen[m.group(2)]
+            out[i] = out[i].replace(": ", f" and {m.group(1)}: ", 1)
+        else:
+            seen[m.group(2)] = len(out)
+            out.append(w)
+    return out
+
+
 def split_warnings(ws):
+    ws = merge_pairs(ws)
     imp = [w for w in ws or [] if any(x in w for x in IMPORTANT)]
     return imp, [w for w in ws or [] if w not in imp]
 
@@ -298,6 +316,8 @@ def tab_html(sym, info, prev, week, run, wlines):
         out.append(f"<p><b>Magnets by expiry</b> (price tends to drift toward each into its expiry; the pull ends after it): "
                    f"{esc(mt)}</p>")
     rows = level_changes(cur, prev, week)
+    far = [r for r in rows if r["tag_prev"] == "FADED" and abs(r["now"]) < 1e-9 and abs(r["atr"]) > 2]
+    rows = [r for r in rows if r not in far]
     show_week = any(r["week"] is not None for r in rows)
     cls = lambda t: "up" if t.startswith(("GROWING", "NEW")) else "down" if t.startswith(("SHRINKING", "FADED", "FLIPPED")) else ""
     trs = []
@@ -318,7 +338,9 @@ def tab_html(sym, info, prev, week, run, wlines):
                f"<th class='n'>ATR</th><th class='n'>{esc(hdr_prev)}</th><th>Change</th>"
                + (f"<th class='n'>{fd(week['session'])} map</th><th>Change</th>" if show_week else "")
                + f"</tr>{''.join(trs)}</table></div>"
-               "<p class='note'>Net GEX on expiries still open today; options that expired are left out.</p>")
+               "<p class='note'>Net GEX on expiries still open today; options that expired are left out."
+               + (f" Gone since the last map, more than 2 ATR away: {', '.join(fk(r['strike']) for r in far)}." if far else "")
+               + "</p>")
     if run:
         out.append(f"<h3>Last full run: {fd(run['date'])}, <b>{esc(run['verdict'])}</b></h3>")
         reasons = [split_first(clean(r)) for r in run["reasons"][:2]]
@@ -352,10 +374,15 @@ def tab_html(sym, info, prev, week, run, wlines):
 
 
 def _moved(x):
-    """'floor moved: 7245.0 -> 7150.0' -> 'floor 7,245 → 7,150'."""
+    """'floor moved: 7245.0 -> 7150.0' -> 'floor 7,245 → 7,150'; the rolled-off line in plain dates and millions."""
     m = re.match(r"(floor|ceiling|King) moved: ([\d.]+) -> ([\d.]+)", x)
     if m:
         return f"{m.group(1)} {fk(float(m.group(2)))} → {fk(float(m.group(3)))}"
+    m = re.match(r"rolled off since then: ([\d\-, ]+) \(([\d,.]+)K of GEX", x)
+    if m:
+        ds = [fd(d.strip()) for d in m.group(1).split(",") if d.strip()]
+        when = ds[0] if len(ds) == 1 else ", ".join(ds[:-1]) + " and " + ds[-1]
+        return f"{when} expiries rolled off ({float(m.group(2).replace(',', '')) / 1000:,.1f}M of GEX)"
     return x
 
 
@@ -393,18 +420,43 @@ def overview_row(sym, info, rows, run, wlines):
                    f"<td>{(fd(run['date']) + ' ' + esc(run['verdict'])) if run else '–'}</td></tr>")
 
 
+def stale_levels(cells, close, lo=None, hi=None):
+    """(floor, King, ceiling) of the options still open, measured from today's close: the largest +GEX strike below
+    and above it, and the largest strike by size. Strikes outside [lo, hi] (what the map read) are left out."""
+    net = {}
+    for c in cells or []:
+        if c.get("kind") != "GEX":
+            continue
+        try:
+            k = float(c["strike"])
+            net[k] = net.get(k, 0.0) + float(c["value_k"])
+        except (KeyError, TypeError, ValueError):
+            continue
+    net = {k: v for k, v in net.items() if (lo is None or k >= lo) and (hi is None or k <= hi)}
+    if not net or close is None:
+        return None, None, None
+    below = {k: v for k, v in net.items() if k < close and v > 0}
+    above = {k: v for k, v in net.items() if k > close and v > 0}
+    return (max(below, key=below.get) if below else None, max(net, key=lambda k: abs(net[k])),
+            max(above, key=above.get) if above else None)
+
+
 def stale_row(sym, info):
-    """A ticker not mapped today: its map date, today's close and the levels still open."""
-    cur, f = info["cur"], info["cur"].get("features")
-    close = info.get("last_close")
+    """A ticker not mapped today: its map date, today's close and the levels still open, measured from that close."""
+    cur, f = info["cur"], info["cur"].get("features") or {}
+    close, spot0 = info.get("last_close"), cur.get("spot") or f.get("spot")
     gone = info.get("expired") or 0
-    if not f:
-        return (f"<tr><td>{esc(sym)}</td><td>{fd(cur['session'])}</td><td class='n'>{fp(close)}</td>"
-                f"<td colspan='3'>all mapped positioning has expired</td><td class='n'>{gone}</td></tr>")
-    sp, a = (close or f["spot"]), f["atr"]
-    return (f"<tr><td>{esc(sym)}</td><td>{fd(cur['session'])}</td><td class='n'>{fp(close)}</td>"
-            f"<td class='n'>{lvl(f.get('floor'), sp, a)}</td><td class='n'>{lvl(f['king']['strike'], sp, a)}</td>"
-            f"<td class='n'>{lvl(f.get('ceiling'), sp, a)}</td><td class='n'>{gone}</td></tr>")
+    chg = (f" <span class='m'>{(close / spot0 - 1) * 100:+.1f}%</span>" if close and spot0 else "")
+    zone = f.get("zone") or [None, None]
+    fl, king, ce = stale_levels(cur.get("cells"), close, *zone)
+    a = f.get("atr") or cur.get("atr")
+    out_of_range = close is not None and zone[0] is not None and not (zone[0] <= close <= zone[1])
+    if king is None:
+        mid = "<td colspan='3'>all mapped positioning has expired</td>"
+    else:
+        mid = (f"<td class='n'>{lvl(fl, close, a)}</td><td class='n'>{lvl(king, close, a)}</td><td class='n'>{lvl(ce, close, a)}</td>")
+    return (f"<tr><td>{esc(sym)}</td><td>{fd(cur['session'])}</td><td class='n'>{fp(close)}{chg}</td>{mid}"
+            f"<td class='n'>{gone}%</td><td>{'price has left the mapped range' if out_of_range else ''}</td></tr>")
 
 
 # ---- overview pieces --------------------------------------------------------------------------------------------
@@ -476,7 +528,7 @@ def quality(infos, skipped):
     flagged = [s for s, i in infos.items() if not i.get("stale") and split_warnings(i.get("warnings"))[0]]
     txt = f"{len(fresh)} map{'s' if len(fresh) != 1 else ''} read today" + (f" ({', '.join(fresh)})" if fresh else "")
     if flagged:
-        txt += f" · check {', '.join(flagged)} (see its tab)"
+        txt += f" · check {', '.join(flagged)} (see {'its tab' if len(flagged) == 1 else 'their tabs'})"
     if skipped:
         txt += f" · {len(skipped)} not read"
     return f"<span class='{'warn' if flagged or skipped else 'up'}'>{esc(txt)}</span>"
@@ -652,10 +704,11 @@ def build(out_dir, session, infos, watch_text="", backdrop=None, skipped=(), bra
                   "or ceiling within 0.5 ATR. Click a ticker for its tab.</p><div class='tw'><table>" + head
                   + "".join(r[2] for r in rows_idx + rows_tk) + "</table></div>")
     if rows_old:
-        ov.append("<h3>Not mapped since</h3><p class='note'>Levels from options that have expired since the map are left out; "
-                  "grey numbers are ATRs from today's close. Take a fresh map before relying on any of these.</p>"
+        ov.append("<h3>Not mapped since</h3><p class='note'>Floor, King and ceiling from the options still open, measured from "
+                  "today's close (grey: ATRs from it; next to the close: its change since the map). GEX expired: the share of the "
+                  "map's positioning in options that have expired since. Take a fresh map before relying on any of these.</p>"
                   "<div class='tw'><table><tr><th>Ticker</th><th>Map of</th><th class='n'>Close now</th><th class='n'>Floor</th>"
-                  "<th class='n'>King</th><th class='n'>Ceiling</th><th class='n'>Strikes expired</th></tr>"
+                  "<th class='n'>King</th><th class='n'>Ceiling</th><th class='n'>GEX expired</th><th>Note</th></tr>"
                   + "".join(rows_old) + "</table></div>")
     if skipped:
         ov.append("<p class='warn'>Not read today: " + esc("; ".join(skipped)) + "</p>")

@@ -117,7 +117,7 @@ def test_old_map_drops_expired_levels_and_gets_no_tab(tmp_path):
     bars = [list(b) for b in bars_seq([(99, 100)] * 220)]
     infos = maps.infos_from_logs(tmp_path, "2026-12-03", bars_fn=lambda s: bars)
     a = infos["AAPL"]
-    assert a["stale"] and a["expired"] == 0 and all(str(c["expiry"]) > "2026-12-03" for c in a["cur"]["cells"])
+    assert a["stale"] and a["expired"] == 4 and all(str(c["expiry"]) > "2026-12-03" for c in a["cur"]["cells"])
     assert a["last_close"] is not None
     p = report.write(tmp_path, "2026-12-03", infos, "", None)
     page = open(p).read()
@@ -145,3 +145,26 @@ def test_brief_layout_header_quality_footer_and_print(tmp_path):
     assert "did not fit and were cropped out</p>" in page and "Read notes (1)" in page       # important shown, rest folded
     assert "floor 98 → 101" in page and "Technical read" in page and "prefers-color-scheme:dark" in page
     assert "vs a week" not in page                    # the empty week-earlier columns are hidden
+
+
+# ---- patch 0073 ---------------------------------------------------------------------------------------------------
+
+def test_old_map_levels_are_measured_from_todays_close():
+    G2 = lambda k, e, v: {"kind": "GEX", "strike": k, "expiry": e, "value_k": v}
+    cells = [G2(500, "2027-01-15", 6100), G2(480, "2026-12-18", 3500), G2(460, "2026-12-18", 2600), G2(450, "2026-12-18", 2800),
+             G2(440, "2026-12-18", 1000), G2(520, "2026-12-18", 4100)]
+    # MSFT: mapped at 487.20, now 450.00: 480 sits above the price now, so it is no longer the floor
+    assert report.stale_levels(cells, 450.0) == (440, 500, 500)     # 500 (+6.1M) is the largest above: King and ceiling
+    assert report.stale_levels(cells, 450.0, 445, 530) == (None, 500, 500)       # strikes outside what was read are left out
+    assert report.stale_levels([], 450.0) == (None, None, None)
+
+
+def test_rolled_off_line_merged_warnings_and_separators():
+    from gemini_tradingagents import paths
+    assert report._moved("rolled off since then: 2026-12-03, 2026-12-04 (179,942K of GEX across strikes)") == \
+        "Thu 3 Dec and Fri 4 Dec expiries rolled off (179.9M of GEX)"
+    ws = ["qqq-gex.webp: big node(s) did not fit and were cropped out", "qqq-vex.webp: big node(s) did not fit and were cropped out",
+          "image 1: read as 5 band images"]
+    assert report.merge_pairs(ws) == ["qqq-gex.webp and qqq-vex.webp: big node(s) did not fit and were cropped out",
+                                      "image 1: read as 5 band images"]
+    assert paths.comma("daily close above 7350 → 6884.04 into 2026-12-18; 352.5") == "daily close above 7,350 → 6,884.04 into 2026-12-18; 352.5"

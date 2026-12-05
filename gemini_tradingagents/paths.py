@@ -65,6 +65,11 @@ def _md(e):
         return e or ""
 
 
+def comma(t):
+    """Thousands separators for the 4+ digit numbers in a text ('close above 7350' -> 'close above 7,350')."""
+    return re.sub(r"(?<![\d.,\-])\d{4,}(\.\d+)?(?![\d\-])", lambda m: f"{float(m.group(0)):,.{len(m.group(1) or '.')-1}f}", t)
+
+
 def _dl(e):
     """'2026-12-18' -> 'Fri 18 Dec' (reader-facing dates)."""
     try:
@@ -208,7 +213,7 @@ def confluence(f, cells, emas):
         near = [k for k in keys if abs(e - k) <= 0.3 * f["atr"]]
         if near:
             k = min(near, key=lambda k: abs(e - k))
-            out.append(f"EMA{n} {e:.2f} sits on {k:g}" + (" (King)" if k == f["king"]["strike"] else ""))
+            out.append(f"EMA{n} {e:,.2f} sits on {k:,g}" + (" (King)" if k == f["king"]["strike"] else ""))
     return out
 
 
@@ -363,7 +368,7 @@ def body(sym, all_bars, f, cells, vol_state=None, levels_table=True):
         while any(abs(ly - p) < 12 for p in used):
             ly += 12
         used.append(ly)
-        a(f'<text x="{tx - 4:.1f}" y="{ly:.1f}" text-anchor="end" fill="{pcol[s["name"]]}" font-weight="bold">{s["name"]} {s["target"]:g}</text>')
+        a(f'<text x="{tx - 4:.1f}" y="{ly:.1f}" text-anchor="end" fill="{pcol[s["name"]]}" font-weight="bold">{s["name"]} {s["target"]:,.6g}</text>')
     a("<defs>" + "".join(
         f'<marker id="arr{k}-{uid(sym)}" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6 z" fill="{v}"/></marker>'
         for k, v in pcol.items()) + "</defs>")
@@ -393,8 +398,8 @@ def body(sym, all_bars, f, cells, vol_state=None, levels_table=True):
     a("</svg>")
     conf = confluence(f, cells, {n: s[-1] for n, s in emas_full.items()})
     esc = html.escape
-    rows = "".join(f"<tr><td style='color:{pcol[s['name']]};font-weight:bold'>{s['name']}</td><td>{esc(s['trigger'])}</td>"
-                   f"<td>{s['target']:,.6g} ({(s['target'] - spot) / f['atr']:+.1f} ATR)</td><td>~{s['days']}</td><td>{esc(s['why'])}</td></tr>"
+    rows = "".join(f"<tr><td style='color:{pcol[s['name']]};font-weight:bold'>{s['name']}</td><td>{esc(comma(s['trigger']))}</td>"
+                   f"<td>{s['target']:,.6g} ({(s['target'] - spot) / f['atr']:+.1f} ATR)</td><td>~{s['days']}</td><td>{esc(comma(s['why']))}</td></tr>"
                    for s in sc)
     ema_line = " · ".join(f"EMA{n} {s[-1]:,.2f}" for n, s in emas_full.items())
     sub = (f"session {esc(str(f.get('session')))} · spot {spot:,g} · ATR {f['atr']:,.2f} · <b>{regime}</b> near spot · "

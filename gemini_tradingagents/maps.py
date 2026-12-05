@@ -324,8 +324,9 @@ def infos_from_logs(out_dir, session, exclude=(), bars_fn=None):
         expired = 0
         if stale:       # an older map: options that have expired since are gone, and so are the levels they made
             alive = [c for c in log["cells"] if str(c.get("expiry"))[:10] > session]
-            expired = len({c.get("strike") for c in log["cells"] if c.get("kind") == "GEX"} -
-                          {c.get("strike") for c in alive if c.get("kind") == "GEX"})
+            size = lambda cs: sum(abs(float(c.get("value_k") or 0)) for c in cs if c.get("kind") == "GEX")
+            total = size(log["cells"])
+            expired = round(100 * (1 - size(alive) / total)) if total else 0     # share of the map's GEX now expired
             log["cells"] = alive
         try:            # recompute with today's rules (free): features depend only on the logged cells
             w = log.get("window_pct") or options_map.window_for(sym, log["spot"], log["atr"])
