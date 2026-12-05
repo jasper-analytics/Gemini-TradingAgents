@@ -52,7 +52,8 @@ def test_path_plays_out_checks_and_plays(tmp_path, monkeypatch):
     spy = next(p for p in r["plays"] if p["id"] == "turn_spy_shares")
     assert "up to $2,000 (100% of $2,000)" in spy["sizing"] and "shares at" in spy["sizing"]
     call = next(p for p in r["plays"] if p["id"] == "turn_xsp_call")
-    assert "options SPX --side long --entry 7180 --stop 7085 --target 7500 --dry" in call["sizing"]
+    assert "options SPX --side long --entry 7180 --stop 7085 --target 7500 --hold 6 --dry" in call["sizing"]
+    assert "expiry: Fri 15 Jan 2027 monthly (after the 18 Dec King" in call["sizing"]
     t = "\n".join(scenario.text([r]))
     assert "[x] VIX reaches 25 (intraday): high 25.40 on 2026-12-08" in t and "play Turn: XSP call: TARGET" in t
 
@@ -90,6 +91,7 @@ def test_report_section_and_cli(tmp_path):
     assert scenario.evaluate_all(tmp_path, "2026-12-21", bars)[0]["status"] == "expired"
     assert "Dip then pin" in h and "✓" in h and "Stop (index close)" in h and "SPX close below 7,085" in h
     assert scenario.install_examples(tmp_path / "x") == [EX.name] and scenario.install_examples(tmp_path / "x") == []
+    assert scenario.install_examples(tmp_path / "x", force=True) == [EX.name]
 
 
 def test_levels_sizing_across_the_desk(monkeypatch):

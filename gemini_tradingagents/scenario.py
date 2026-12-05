@@ -143,10 +143,12 @@ def sizing(p, capital, price=None):
         px = price or p.get("ref_price")
         return (f"up to ${pos:,.0f} ({mandate()['max_position_pct']:g}% of ${capital:,.0f})"
                 + (f", about {pos / px:,.1f} shares at {px:,.2f}" if px else ""))
-    return (f"one {inst} if its premium fits ${pos:,.0f}; size it on the day: gemini-tradingagents options "
+    exp = (f"expiry: {p['expiry']}" + (f" ({p['expiry_why']})" if p.get("expiry_why") else "") + "; ") if p.get("expiry") else ""
+    return (f"one {inst} if its premium fits ${pos:,.0f}; {exp}size it on the day (replace --entry with the trigger day's "
+            f"close): gemini-tradingagents options "
             f"{p.get('options_symbol') or p.get('underlying')} --side {'long' if p.get('direction', 'up') == 'up' else 'short'} "
             f"--entry {p.get('entry_ref', '<price>')} --stop {p.get('stop_vehicle', p.get('stop'))} "
-            f"--target {p.get('target_vehicle', p.get('target'))} --dry")
+            f"--target {p.get('target_vehicle', p.get('target'))}" + (f" --hold {p['hold']}" if p.get("hold") else "") + " --dry")
 
 
 def evaluate(s, out_dir, asof, bars_fn, capital=None):
@@ -252,26 +254,26 @@ def html(results, esc, fd=lambda x: x):
                              "result is the underlying's move (option prices are not modelled). Observe mode: nothing is ordered.</p>")
 
 
-def install_examples(out_dir):
-    """Copy the bundled example scenarios into reports/scenarios (existing files are kept)."""
+def install_examples(out_dir, force=False):
+    """Copy the bundled example scenarios into reports/scenarios (existing files are kept unless force)."""
     import shutil
     src = Path(__file__).parent / "scenarios"
     d = scen_dir(out_dir)
     d.mkdir(parents=True, exist_ok=True)
     done = []
     for p in sorted(src.glob("*.json")):
-        if not (d / p.name).exists():
+        if force or not (d / p.name).exists():
             shutil.copyfile(p, d / p.name)
             done.append(p.name)
     return done
 
 
-def cli(out_dir="reports", asof=None, init=False):
+def cli(out_dir="reports", asof=None, init=False, force=False):
     from datetime import date
     from . import data
     lines = []
     if init:
-        done = install_examples(out_dir)
+        done = install_examples(out_dir, force)
         lines.append(f"Copied into {scen_dir(out_dir)}/: {', '.join(done)}" if done else
                      f"Nothing copied: the example scenarios are already in {scen_dir(out_dir)}/")
     res = evaluate_all(out_dir, asof or date.today().isoformat(), data.daily_bars)

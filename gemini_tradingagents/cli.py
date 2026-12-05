@@ -209,10 +209,11 @@ def main(argv=None):
     sc = sub.add_parser("scenario", help="check the scenarios in reports/scenarios against closes and maps (free)")
     sc.add_argument("--date", help="as of this session (YYYY-MM-DD, default today)")
     sc.add_argument("--init", action="store_true", help="copy the bundled example scenarios into reports/scenarios")
+    sc.add_argument("--force", action="store_true", help="with --init: overwrite your copies with the bundled versions")
     args = ap.parse_args(argv)
     if args.cmd == "scenario":
         from .scenario import cli as sccli
-        print(sccli(args.out, args.date, args.init))
+        print(sccli(args.out, args.date, args.init, args.force))
         return 0
     if args.cmd == "options":
         from .optrade import options_cli
