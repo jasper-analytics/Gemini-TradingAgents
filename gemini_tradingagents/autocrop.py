@@ -150,7 +150,8 @@ def crop(path, out_path, sym, spot, window_pct, with_range=False):
     if beyond:
         notes.append(f"{Path(path).name}: highlighted big node(s) beyond the read window (about "
                      + ", ".join(f"{(s - i) * step:+g}" for i in sorted(beyond)[:4]) + " points from spot): not read either way")
-    rng = (round(spot - (hi - s) * step, 2), round(spot + (s - lo) * step, 2))     # rows run from the highest strike down
+    s_strike = round(spot / step) * step                       # the price box sits on the printed strike nearest spot
+    rng = (round(s_strike - (hi - s) * step, 2), round(s_strike + (s - lo) * step, 2))   # rows run from the highest strike down
     if lo == 0 and hi == len(centers) - 1:
         return (str(path), notes, None) if with_range else (str(path), notes)
     y0, y1 = band(lo)[0], min(H, band(hi)[1] + 1)
@@ -162,6 +163,21 @@ def crop(path, out_path, sym, spot, window_pct, with_range=False):
     notes.append(f"{Path(path).name}: cropped to {hi - lo + 1} of {len(centers)} strikes x {cols or '?'} expiries "
                  f"(about +/-{half * step:g} points, step {step:g}; read window {window_pct:g}%)")
     rinfo = {"lo": rng[0], "hi": rng[1], "step": step, "cells": (hi - lo + 1) * (cols or 0)}
+    if with_range and rinfo["cells"] > float(os.environ.get("GD_READER_ONE_SHOT_CELLS") or 600):
+        # too many cells for one answer: cut band images that physically hold only their rows, so a band read cannot
+        # run over into the whole grid (QQQ Dec 4: band 660-670 came back empty twice on the full image)
+        per = max(4, int(os.environ.get("GD_READER_BAND_STRIKES") or 12))
+        bands = []
+        for j, a in enumerate(range(lo, hi + 1, per)):
+            b = min(hi, a + per - 1)
+            ya, yb = band(a)[0], min(H, band(b)[1] + 1)
+            bim = Image.new("RGB", (W, top + (yb - ya)), (10, 10, 10))
+            bim.paste(im.crop((0, 0, W, top)), (0, 0))
+            bim.paste(im.crop((0, ya, W, yb)), (0, top))
+            bp = Path(out_path).with_name(f"{Path(out_path).stem}-band{j + 1}.png")
+            bim.save(bp)
+            bands.append({"path": str(bp), "hi": s_strike + (s - a) * step, "lo": s_strike - (b - s) * step})
+        rinfo["bands"] = bands
     return (str(out_path), notes, rinfo) if with_range else (str(out_path), notes)
 
 

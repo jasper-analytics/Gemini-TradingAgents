@@ -407,6 +407,59 @@ def window_pct(last_close, atr):
     return round(max(5.0, min(cap, 120 * atr * math.sqrt(hold) / last_close)), 1)
 
 
+def _read_band_images(llm, model, sys_, prompt_for, rg, mx, n, split_notes):
+    """Read the band images autocrop cut (each holds only its own strike rows, plus the header), in parallel; retry a
+    failed or near-empty band once; join the cells. Returns a raw answer like a single read."""
+    from concurrent.futures import ThreadPoolExecutor
+    bands, step = rg["bands"], rg.get("step") or 1
+    imgs = [load([b["path"]])[0][0] for b in bands]
+    rng = lambda b: (f"{b['lo'] - step / 2:.2f}", f"{b['hi'] + step / 2:.2f}")
+
+    def ask(i, extra=""):
+        a, z = rng(bands[i])
+        return parse_json(llm.ask(f"GEX/VEX reader (band image {a}-{z}{', retry' if extra else ''})", model, sys_,
+                                  prompt_for(a, z) + extra, schema=SCHEMA, images=[imgs[i]], max_output_tokens=mx))
+
+    def rows(i):
+        return round((bands[i]["hi"] - bands[i]["lo"]) / step) + 1
+
+    def bad(i, o):
+        got = {str(c.get("strike")) for c in o.get("cells") or []}
+        return not ("map" in o or "cells" in o) or len(got) < 0.3 * rows(i)
+    with ThreadPoolExecutor(max_workers=min(8, len(bands))) as ex:
+        outs = list(ex.map(ask, range(len(bands))))
+    retry = [i for i, o in enumerate(outs) if bad(i, o)]
+    if retry:
+        with ThreadPoolExecutor(max_workers=len(retry)) as ex:
+            again = list(ex.map(lambda i: ask(i, "\n\nThis image holds only a few strike rows: copy every non-zero cell "
+                                                    "in every expiry column."), retry))
+        for i, o in zip(retry, again):
+            if not bad(i, o):
+                outs[i] = o
+    ok = [o for i, o in enumerate(outs) if not bad(i, o)]
+    missing = []
+    for i, o in enumerate(outs):
+        if bad(i, o):
+            a, z = rng(bands[i])
+            got = len({str(c.get("strike")) for c in o.get("cells") or []})
+            missing.append(f"{a}-{z} ({'answer cut off or unreadable' if not ('map' in o or 'cells' in o) else f'copied {got} of {rows(i)} strikes'})")
+    if not ok:
+        return {}
+    raw, seen, cells_ = dict(ok[0]), set(), []
+    for o in ok:
+        for c in o.get("cells") or []:
+            key = (c.get("kind"), str(c.get("expiry")), str(c.get("strike")))
+            if key not in seen:
+                seen.add(key)
+                cells_.append(c)
+    raw["cells"] = cells_
+    split_notes.append(f"image {n}: read as {len(bands)} band images of up to "
+                       f"{max(rows(i) for i in range(len(bands)))} strikes" + (f"; NOT READ: strikes {', '.join(missing)}" if missing else ""))
+    if missing:
+        raw["read_confidence"] = "low"
+    return raw
+
+
 def read(llm, sym, last_close, paths=(), notes=(), as_of=None, dry_run=False, last_bar_date=None, atr=None, ranges=None):
     """Returns (checked read dict or None, stage dict for the report). One reader call per image; notes need no call."""
     images, ntext, files, mtimes = load(paths, notes)
@@ -436,6 +489,13 @@ def read(llm, sym, last_close, paths=(), notes=(), as_of=None, dry_run=False, la
         # a grid this big is cut off in one answer anyway (QQQ, Dec 4: two cut-off reads at $0.67 each): go to bands
         big = bool(rg and rg.get("cells", 0) > int(os.environ.get("GD_READER_ONE_SHOT_CELLS", "600")) and not dry_run)
         try:
+            if rg and rg.get("bands") and not dry_run:
+                raw = _read_band_images(llm, model, sys_, prompt_for, rg, mx, n, split_notes)
+                stage["raw"].append(raw)
+                if "cells" not in raw:
+                    return None, {**stage, "status": f"failed: no band of image {n} could be read, not used"}
+                parts.append(raw)
+                continue
             raw = ({} if big else
                    parse_json(llm.ask("GEX/VEX reader", model, sys_, iprompt, schema=SCHEMA, images=[img], max_output_tokens=mx)))
             if "map" not in raw and "cells" not in raw and not raw.get("dry_run") and last_close:

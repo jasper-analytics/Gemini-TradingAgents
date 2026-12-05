@@ -60,3 +60,31 @@ def test_unrecognised_or_small_maps_are_left_alone(tmp_path, monkeypatch):
     assert autocrop.crop(small, tmp_path / "o2.png", "SPX", 7400, 5)[0] == str(small)
     monkeypatch.setenv("GD_AUTOCROP", "0")
     assert autocrop.prepare("AAPL", [str(blank)], 350, 5, tmp_path) == ([str(blank)], [])
+
+
+def test_big_grids_are_read_as_band_images(tmp_path, monkeypatch):
+    # QQQ Dec 4: 52 strikes x 19 expiries; a band asked for on the whole image came back empty twice. Band images hold
+    # only their own rows, so each read sees 12 strikes or fewer.
+    import json as _j
+    from gemini_tradingagents import options_map
+    p = fake_map(tmp_path / "qqq-vex.png", cols=19, yellow_rows=(46 - 26,))
+    paths, notes, ranges = autocrop.prepare("QQQ", [str(p)], 654.41, 10.0, tmp_path, with_ranges=True)
+    r0 = ranges[0]
+    assert r0["lo"] == 629 and r0["hi"] == 680 and len(r0["bands"]) == 5
+    assert [(b["hi"], b["lo"]) for b in r0["bands"]][:2] == [(680, 669), (668, 657)]
+    assert Image.open(r0["bands"][1]["path"]).size[1] < Image.open(paths[0]).size[1] / 3
+    asked = []
+
+    class L:
+        def ask(self, role, model, system, prompt, json_mode=False, schema=None, images=None, max_output_tokens=None):
+            asked.append(role)
+            lo, hi = [float(x) for x in role.split("band image ")[1].split(")")[0].split(",")[0].split("-")]
+            return _j.dumps({"maps": [{"kind": "VEX", "ticker": "QQQ", "as_of": None}], "gamma_regime": "positive",
+                             "read_confidence": "high",
+                             "cells": [{"kind": "VEX", "strike": k, "expiry": "2026-12-18", "value_k": 1}
+                                       for k in range(int(lo + 0.5), int(hi - 0.5) + 1)]})
+    r, _ = options_map.read(L(), "QQQ", 654.41, paths, as_of="2026-12-04 16:00 ET", last_bar_date="2026-12-04", atr=18.7,
+                            ranges=ranges)
+    assert len(asked) == 5 and all("band image" in a for a in asked) and "band image 667.50-668.50" not in asked
+    assert {c["strike"] for c in r["cells"]} == set(range(629, 681))
+    assert any("read as 5 band images of up to 12 strikes" in w for w in r["warnings"]) and not any("NOT READ" in w for w in r["warnings"])
