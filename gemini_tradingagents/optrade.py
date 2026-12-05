@@ -267,7 +267,14 @@ def limits(room=None, capital=None, mode=None):
                 "budget_desc": f"room ${room:,.0f} -> risk budget ${risk_budget(room):,.0f}",
                 "budget_rule": f"room ${room:,.0f} / 12", "cap_desc": f"70% of room ${0.7 * room:,.0f}"}
     cap_ = float(capital if capital is not None else acct["capital"])
-    pct, prem = mandate()["max_risk_pct"], _env("GD_OPT_MAX_PREMIUM_PCT", 25)
+    md = mandate()
+    if md.get("sizing") == "levels":       # no risk cap: the premium may use the position cap (the loss is the premium at most)
+        pos = md["max_position_pct"]
+        b = round(cap_ * pos / 100, 2)
+        return {"mode": "cash", "room": cap_, "budget": b, "cap": b,
+                "budget_desc": f"cash account ${cap_:,.0f}, levels sizing -> premium up to ${b:,.0f} ({pos:g}%)",
+                "budget_rule": f"{pos:g}% of ${cap_:,.0f}", "cap_desc": f"{pos:g}% of capital ${b:,.0f}"}
+    pct, prem = md["max_risk_pct"], _env("GD_OPT_MAX_PREMIUM_PCT", 25)
     b = round(cap_ * pct / 100, 2)
     return {"mode": "cash", "room": cap_, "budget": b, "cap": cap_ * prem / 100,
             "budget_desc": f"cash account ${cap_:,.0f} -> risk budget ${b:,.0f} ({pct:g}%)",

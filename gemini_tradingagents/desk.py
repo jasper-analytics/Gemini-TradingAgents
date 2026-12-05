@@ -49,11 +49,16 @@ def sizing(plan, m, capital):
         if plan.get("exit_mode") != "trailing":
             return {}
         t = None
-    risk_usd = capital * rules.mandate()["max_risk_pct"] / 100
+    md = rules.mandate()
     per_unit = abs(e - s)
     if not per_unit:
         return {}
-    qty = risk_usd / per_unit
+    if rules.levels_sizing(md):       # the stop is a price level; size by the position cap, the loss follows from it
+        qty = capital * md["max_position_pct"] / 100 / e
+        risk_usd = qty * per_unit
+    else:
+        risk_usd = capital * md["max_risk_pct"] / 100
+        qty = risk_usd / per_unit
     return {"risk_usd": risk_usd, "risk_per_unit": per_unit, "quantity": qty, "position_usd": qty * e,
             "position_pct_capital": qty * e / capital * 100, "reward_risk": abs(t - e) / per_unit if t is not None else None,
             "stop_in_atr": per_unit / m["atr14"] if m.get("atr14") else None, "entry_vs_last_pct": (e / m["last_close"] - 1) * 100}

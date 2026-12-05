@@ -296,7 +296,7 @@ def daily(llm, session, out_dir="reports", time_et="16:00", symbols=None, now=No
         except Exception as e:
             wtxt += f"\n\n(options not marked: {str(e)[:160]})"
     try:
-        rpath = report.write(out_dir, session, infos, wtxt, b, skipped, br)
+        rpath = report.write(out_dir, session, infos, wtxt, b, skipped, br, _scenarios(out_dir, session, bars_fn))
         out += [f"Report: {rpath}  (open it in your browser)"]
     except Exception as e:
         out += [f"(report not written: {str(e)[:200]})"]
@@ -369,7 +369,8 @@ def rebuild(session, out_dir="reports", bars_fn=None, watch_fn=None):
             wtxt += "\n\n" + mark(out_dir)
         except Exception as e:
             wtxt += f"\n\n(options not marked: {str(e)[:160]})"
-    p = report.write(out_dir, session, infos, wtxt, market.backdrop(out_dir, session), (), _branch(out_dir, session, bars_fn))
+    p = report.write(out_dir, session, infos, wtxt, market.backdrop(out_dir, session), (), _branch(out_dir, session, bars_fn),
+                     _scenarios(out_dir, session, bars_fn))
     return f"Report rebuilt from {len(infos)} logged map(s), no model calls: {p}"
 
 
@@ -380,6 +381,15 @@ def _branch(out_dir, session, bars_fn=None):
         return branch.state(out_dir, session, bars_fn or data.daily_bars)
     except Exception:
         return None
+
+
+def _scenarios(out_dir, session, bars_fn=None):
+    """The scenarios' checklists on session (free)."""
+    from . import data, scenario
+    try:
+        return scenario.evaluate_all(out_dir, session, bars_fn or data.daily_bars)
+    except Exception:
+        return []
 
 
 def _watch(out_dir):

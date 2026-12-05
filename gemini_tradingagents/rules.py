@@ -23,10 +23,17 @@ def account():
             "whole_shares": (os.environ.get("GD_WHOLE_SHARES") or "0").strip() not in ("0", "", "false", "no")}
 
 
+def levels_sizing(m=None):
+    return (m or mandate()).get("sizing") == "levels"
+
+
 def mandate():
     f = lambda k, d: float(os.environ.get(k, d))
     return {
-        "max_risk_pct": f("GD_MAX_RISK_PCT", 1.0),          # loss at stop, % of capital
+        # GD_SIZING: risk (default: size so the loss at the stop is GD_MAX_RISK_PCT of capital, capped at the position
+        # limit) or levels (the stop is a price level only; size = GD_MAX_POSITION_PCT of capital, no risk cap)
+        "sizing": (os.environ.get("GD_SIZING") or "risk").strip().lower(),
+        "max_risk_pct": f("GD_MAX_RISK_PCT", 1.0),          # loss at stop, % of capital (risk sizing only)
         "max_position_pct": f("GD_MAX_POSITION_PCT", 20.0),  # position value, % of capital
         "min_reward_risk": f("GD_MIN_REWARD_RISK", 1.5),
         "min_stop_atr": f("GD_MIN_STOP_ATR", 0.5),           # stop must be at least this many ATRs away

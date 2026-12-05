@@ -25,4 +25,4 @@ build-backend = "setuptools.build_meta"
 packages = ["gemini_tradingagents"]
 
 [tool.setuptools.package-data]
-gemini_tradingagents = ["whitelist.txt"]
+gemini_tradingagents = ["whitelist.txt", "scenarios/*.json"]

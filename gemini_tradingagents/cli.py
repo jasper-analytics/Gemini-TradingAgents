@@ -206,7 +206,14 @@ def main(argv=None):
     ov.add_argument("symbols", nargs="+")
     ov.add_argument("--years", type=float, default=10)
     sub.add_parser("options-mark", help="re-price open options ideas in options.csv at the bid and settle them on their exit")
+    sc = sub.add_parser("scenario", help="check the scenarios in reports/scenarios against closes and maps (free)")
+    sc.add_argument("--date", help="as of this session (YYYY-MM-DD, default today)")
+    sc.add_argument("--init", action="store_true", help="copy the bundled example scenarios into reports/scenarios")
     args = ap.parse_args(argv)
+    if args.cmd == "scenario":
+        from .scenario import cli as sccli
+        print(sccli(args.out, args.date, args.init))
+        return 0
     if args.cmd == "options":
         from .optrade import options_cli
         print(options_cli(args))

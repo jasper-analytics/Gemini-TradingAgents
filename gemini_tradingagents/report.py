@@ -487,7 +487,7 @@ def key_levels(b, br):
             "trade gets the market_short_gamma warning when an index is short gamma with no floor within 1.5 ATR.</p>")
 
 
-def bottom_line(b, br, cal, arm):
+def bottom_line(b, br, cal, arm, scen=None):
     """Two or three sentences built from fixed rules (not model-written)."""
     out = []
     if br:
@@ -498,6 +498,12 @@ def bottom_line(b, br, cal, arm):
     for x in (b or {}).get("indexes") or []:
         t = chop.get(x["symbol"])
         out.append(f"{esc(x['symbol'])} is {esc(x['regime'])}" + (f": {esc(t.replace(' (short gamma)', ''))}." if t else "."))
+    for r in scen or []:
+        if r.get("error"):
+            continue
+        live = [p.get("label", p.get("id")) for p in r["plays"] if p["outcome"]["state"] in ("triggered", "live")]
+        out.append(f"Scenario {esc(r['name'])}: {esc(r['status'])}, {r['met']} of {r['total']} checks met"
+                   + (f"; play{'s' if len(live) > 1 else ''} on: {esc(', '.join(live))}" if live else "") + ".")
     ev = [(d, labs) for d, labs in cal or [] if any("expiry" not in l for l in labs)]
     nxt = (ev or cal or [None])[0]
     if nxt:
@@ -670,7 +676,7 @@ def branch_html(b, cal, arm):
     return card + vix_chart(b) + armed + calh
 
 
-def build(out_dir, session, infos, watch_text="", backdrop=None, skipped=(), branch=None):
+def build(out_dir, session, infos, watch_text="", backdrop=None, skipped=(), branch=None, scenarios=None):
     blocks, tmpl = watch_blocks(watch_text)
     from .options_map import VOL_INDEXES
     syms = order([s for s in infos if s.upper() not in VOL_INDEXES])        # the VIX is shown in the backdrop, not as a tab
@@ -696,8 +702,12 @@ def build(out_dir, session, infos, watch_text="", backdrop=None, skipped=(), bra
     cal, arm = _cal(out_dir, session, branch), _arm(out_dir, session)
     head = ("<tr><th>Ticker</th><th class='n'>Price</th><th>Regime</th><th class='n'>Floor</th><th class='n'>King</th>"
             "<th class='n'>Ceiling</th><th>What changed</th><th>Watch alerts</th><th>Last full run</th></tr>")
-    ov = [bottom_line(backdrop, branch, cal, arm), tiles(backdrop, branch),
-          "<h3>Market branch</h3>", branch_html(branch, cal, arm),
+    ov = [bottom_line(backdrop, branch, cal, arm, scenarios), tiles(backdrop, branch),
+          "<h3>Market branch</h3>", branch_html(branch, cal, arm)]
+    if scenarios:
+        from . import scenario as scen
+        ov += ["<h3>Scenarios</h3>", scen.html(scenarios, esc, fd)]
+    ov += [
           "<h3>Key levels</h3>", key_levels(backdrop, branch)]
     if rows_idx or rows_tk:
         ov.append("<h3>Mapped today</h3><p class='note'>Sorted by what needs attention: watch alerts, level changes, a floor "
@@ -755,9 +765,9 @@ def _arm(out_dir, session):
         return {}
 
 
-def write(out_dir, session, infos, watch_text="", backdrop=None, skipped=(), branch=None):
+def write(out_dir, session, infos, watch_text="", backdrop=None, skipped=(), branch=None, scenarios=None):
     d = Path(out_dir) / "daily"
     d.mkdir(parents=True, exist_ok=True)
     p = d / f"{session}.html"
-    p.write_text(build(out_dir, session, infos, watch_text, backdrop, skipped, branch), encoding="utf-8")
+    p.write_text(build(out_dir, session, infos, watch_text, backdrop, skipped, branch, scenarios), encoding="utf-8")
     return str(p)

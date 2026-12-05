@@ -362,9 +362,19 @@ def index_section(out_dir, bars_fn, today=None):
     return (["Index levels (latest index maps; free):"] + lines + [""]) if lines else []
 
 
+def scenario_section(out_dir, bars_fn, today=None):
+    """The checklists of the scenarios in reports/scenarios (free)."""
+    from . import scenario
+    try:
+        return scenario.text(scenario.evaluate_all(out_dir, today or datetime.now(timezone.utc).date().isoformat(), bars_fn))
+    except Exception as e:
+        return [f"Scenarios: not checked ({str(e)[:120]})", ""]
+
+
 def watch(out_dir="reports", symbols=None, bars_fn=None, vix_fn=None):
     d = state_dir(out_dir)
-    tmpl = index_section(out_dir, bars_fn or data.daily_bars) + template_section(out_dir, bars_fn or data.daily_bars, vix_fn)
+    tmpl = (index_section(out_dir, bars_fn or data.daily_bars) + scenario_section(out_dir, bars_fn or data.daily_bars)
+            + template_section(out_dir, bars_fn or data.daily_bars, vix_fn))
     files = sorted(d.glob("*.json")) if d.is_dir() else []
     if symbols:
         files = [f for f in files if f.stem in {s.upper() for s in symbols}]

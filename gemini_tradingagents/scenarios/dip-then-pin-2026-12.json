@@ -1,0 +1,41 @@
+{
+  "name": "Dip then pin",
+  "from": "2026-12-07",
+  "until": "2026-12-18",
+  "summary": "Dec 7-11: the VIX spikes to ~25 (stalls at the 26 brake), SPX dips toward its 7,150 floor and QQQ toward 630. Dec 14-18: the VIX falls back to 20-18 after the Fed and the Dec 16 VIX expiry, SPX rallies to the 7,500 pin and QQQ to its 660 King into the Dec 18 monthly. Written from the Dec 4 maps; a scenario to check, not a forecast.",
+  "checks": [
+    {"id": "vix_25", "leg": "Dip", "label": "VIX reaches 25 (intraday)", "sym": "VIX", "kind": "high_above", "level": 25, "from": "2026-12-07", "until": "2026-12-11"},
+    {"id": "spx_near_7150", "leg": "Dip", "label": "SPX trades down to ~7,150 (low at or below 7,180)", "sym": "SPX", "kind": "low_below", "level": 7180, "from": "2026-12-07", "until": "2026-12-11"},
+    {"id": "qqq_below_649", "leg": "Dip", "label": "QQQ closes below 649 (its floor expired Dec 7)", "sym": "QQQ", "kind": "close_below", "level": 649, "from": "2026-12-07", "until": "2026-12-11"},
+    {"id": "qqq_near_630", "leg": "Dip", "label": "QQQ trades down to ~630 (low at or below 635)", "sym": "QQQ", "kind": "low_below", "level": 635, "from": "2026-12-07", "until": "2026-12-11"},
+    {"id": "qqq_633", "leg": "Dip", "label": "QQQ trades at or below 633 (room for a 1.5R long to 660)", "sym": "QQQ", "kind": "low_below", "level": 633, "from": "2026-12-07", "until": "2026-12-15"},
+    {"id": "spx_pin_7500", "leg": "Maps", "label": "SPX map: 7,500 still at least +15M", "sym": "SPX", "kind": "map_at_least", "strike": 7500, "min_m": 15, "from": "2026-12-07"},
+    {"id": "qqq_king_660", "leg": "Maps", "label": "QQQ map: 660 King still at least 100M", "sym": "QQQ", "kind": "map_at_least", "strike": 660, "min_m": 100, "from": "2026-12-07"},
+    {"id": "vix_back_below_25", "leg": "Turn", "label": "VIX closes back below 25 after the spike", "sym": "VIX", "kind": "close_below", "level": 25, "after": "vix_25", "until": "2026-12-18"},
+    {"id": "spx_holds_7150", "leg": "Turn", "label": "SPX closes above 7,150 after the dip", "sym": "SPX", "kind": "close_above", "level": 7150, "after": "spx_near_7150", "until": "2026-12-18"},
+    {"id": "vix_20", "leg": "Pin", "label": "VIX closes below 20 (calm-down line)", "sym": "VIX", "kind": "close_below", "level": 20, "after": "vix_back_below_25", "until": "2026-12-18"},
+    {"id": "spx_7500", "leg": "Pin", "label": "SPX reaches ~7,500 (high at or above 7,480)", "sym": "SPX", "kind": "high_above", "level": 7480, "from": "2026-12-14", "until": "2026-12-18"},
+    {"id": "qqq_660", "leg": "Pin", "label": "QQQ reaches ~660 (high at or above 658)", "sym": "QQQ", "kind": "high_above", "level": 658, "from": "2026-12-14", "until": "2026-12-18"}
+  ],
+  "breaks": [
+    {"label": "SPX closes below 7,150 two days in a row (nothing mapped until ~6,884)", "sym": "SPX", "kind": "close_below", "level": 7150, "n": 2, "from": "2026-12-07"},
+    {"label": "VIX closes above 26 (through the brake)", "sym": "VIX", "kind": "close_above", "level": 26, "from": "2026-12-07"}
+  ],
+  "plays": [
+    {"id": "dip_qqq_put", "label": "Dip: QQQ put", "instrument": "put", "symbol": "QQQ", "underlying": "QQQ", "options_symbol": "QQQ",
+     "direction": "down", "when": ["qqq_below_649"], "trigger_text": "QQQ close below 649 (Dec 7-11)",
+     "stop": 655, "stop_text": "QQQ close above 655", "target": 630, "target_text": "QQQ 630 (about 3R)", "time_stop": "2026-12-11",
+     "entry_ref": 648, "ignore_breaks": true},
+    {"id": "turn_xsp_call", "label": "Turn: XSP call", "instrument": "call", "symbol": "XSP", "underlying": "SPX", "options_symbol": "SPX",
+     "direction": "up", "when": ["vix_back_below_25", "spx_holds_7150"], "trigger_text": "VIX close back below 25 after the spike, and SPX close above 7,150 after the dip",
+     "stop": 7085, "stop_text": "SPX close below 7,085", "target": 7500, "target_text": "SPX 7,500 pin (about 3.4R)", "time_stop": "2026-12-18",
+     "entry_ref": 7180},
+    {"id": "turn_spy_shares", "label": "Turn: SPY shares", "instrument": "shares", "symbol": "SPY", "underlying": "SPX",
+     "direction": "up", "when": ["vix_back_below_25", "spx_holds_7150"], "trigger_text": "same as the XSP call",
+     "stop": 7085, "stop_text": "SPX close below 7,085", "target": 7500, "target_text": "SPX 7,500", "time_stop": "2026-12-18"},
+    {"id": "turn_qqq_call", "label": "Turn: QQQ call", "instrument": "call", "symbol": "QQQ", "underlying": "QQQ", "options_symbol": "QQQ",
+     "direction": "up", "when": ["vix_back_below_25", "spx_holds_7150", "qqq_633"], "trigger_text": "the turn, with QQQ having traded at or below 633",
+     "stop": 625, "stop_text": "QQQ close below 625", "target": 660, "target_text": "QQQ 660 King", "time_stop": "2026-12-18",
+     "entry_ref": 635}
+  ]
+}

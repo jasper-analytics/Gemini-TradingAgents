@@ -34,10 +34,14 @@ def simulate(trades, capital):
         per = entry - t["stop"]
         if per <= 0:
             continue
-        risk = eq * m["max_risk_pct"] / 100
-        sh = risk / per
         cash_free = eq - sum(o["value"] for o in open_)
         cap = min(eq * m["max_position_pct"] / 100, cash_free)
+        if m.get("sizing") == "levels":       # stop as a price level only: size by the position cap
+            sh = max(cap, 0) / entry
+            risk = sh * per
+        else:
+            risk = eq * m["max_risk_pct"] / 100
+            sh = risk / per
         capped = sh * entry > cap
         sh = min(sh, max(cap, 0) / entry)
         if whole:
