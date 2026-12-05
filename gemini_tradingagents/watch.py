@@ -274,6 +274,11 @@ def check(st, bars, run=run_strategy, today=None, now=None, vix_closes=None):
             if fresh:
                 trig.append("price reached a GEX level from your map in the last 3 sessions (take fresh maps)")
     lines.append("  -> full run: " + ("SUGGESTED (" + "; ".join(trig) + ")" if trig else "not needed today"))
+    if trig and not since_run and not any(t.startswith("last full run is") for t in trig):
+        # nothing has traded since the last full run: it already saw these prices and this VIX, so a second run adds
+        # nothing; the warnings above still stand
+        lines[-1] = f"  -> full run: not needed yet (no new session since the last run; would be: {'; '.join(trig)})"
+        trig = []
     return lines, trig
 
 

@@ -163,3 +163,15 @@ def test_index_levels_between_map_days(tmp_path):
     assert "closed BELOW the floor 7150" in txt and "QQQ: no index map" in txt
     up = [["2026-12-07", 0, 0, 0, 7420.0, 0]]
     assert "crossed the King 7400 since the map (now above it)" in "\n".join(watch.index_section(tmp_path, lambda s: up, today="2026-12-08"))
+
+
+def test_no_full_run_suggested_before_a_new_session():
+    # Dec 5: the AAPL full run had just been done on Friday's close; warnings stay, the suggestion waits for a new bar
+    b = bars_from([100] * 30)
+    st = _state(last_bar=b[-1][0], revisit_if=[{"kind": "signal", "strategy": 1, "note": "fresh entry"}])
+    def run(path, sym, bars):
+        return [[x[0], 1.0 if i >= len(bars) - 2 else 0.0] for i, x in enumerate(bars)]
+    lines, trig = watch.check(st, b, run=run, today=date(2026, 10, 15))
+    txt = "\n".join(lines)
+    assert trig == [] and "revisit if strategy 1 turns on: YES" in txt
+    assert "full run: not needed yet (no new session since the last run; would be:" in txt and "strategy 1 turned on 2 bar(s) ago" in txt
