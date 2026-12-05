@@ -68,9 +68,9 @@ def test_armed_lists_and_report_card(tmp_path):
     (tmp_path / "watch" / "AAPL.json").write_text(json.dumps({"symbol": "AAPL", "revisit_if": [
         {"kind": "close_above", "level": 351.17}, {"kind": "signal", "strategy": 2}, {"kind": "close_below", "level": 343.65}]}))
     a = branch.armed(tmp_path, "2026-12-04")
-    assert "SPX close above 7350 → 7500" in a["calm"] and "AAPL close above 351.17" in a["calm"]
-    assert "SPX swings between 7150 and 7350 (short gamma)" in a["chop"]
-    assert any(x.startswith("SPX close below 7150 →") for x in a["stress"]) and "AAPL close below 343.65" in a["stress"]
+    assert "SPX close above 7,350 → 7,500" in a["calm"] and "AAPL close above 351.17" in a["calm"]
+    assert "SPX swings between 7,150 and 7,350 (short gamma)" in a["chop"]
+    assert any(x.startswith("SPX close below 7,150 →") for x in a["stress"]) and "AAPL close below 343.65" in a["stress"]
     assert any("exhaustion watch: the VIX reaches 26 and closes back below 25" in x for x in a["stress"])
     b = branch.state(tmp_path, "2026-12-04", lambda s: [B("2026-12-03", 18.5), B("2026-12-04", 21.67)])
     h = report.branch_html(b, branch.calendar(tmp_path, "2026-12-04", b), a)

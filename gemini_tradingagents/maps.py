@@ -320,19 +320,38 @@ def infos_from_logs(out_dir, session, exclude=(), bars_fn=None):
         if not log or not log.get("features"):
             continue
         from . import gexmap, options_map
+        stale = log["session"] != session
+        expired = 0
+        if stale:       # an older map: options that have expired since are gone, and so are the levels they made
+            alive = [c for c in log["cells"] if str(c.get("expiry"))[:10] > session]
+            expired = len({c.get("strike") for c in log["cells"] if c.get("kind") == "GEX"} -
+                          {c.get("strike") for c in alive if c.get("kind") == "GEX"})
+            log["cells"] = alive
         try:            # recompute with today's rules (free): features depend only on the logged cells
             w = log.get("window_pct") or options_map.window_for(sym, log["spot"], log["atr"])
-            log["features"] = gexmap.features(log["cells"], log["spot"], log["session"], log["atr"], window_pct=w) or log["features"]
+            f_ = gexmap.features(log["cells"], log["spot"], log["session"], log["atr"], window_pct=w) if log["cells"] else None
+            log["features"] = f_ if (f_ or stale) else log["features"]
         except Exception:
-            pass
+            if stale:
+                log["features"] = None
         try:
-            bars = bars_fn(sym)
+            allbars = bars_fn(sym)
         except Exception:
             continue
-        bars = [b for b in bars if b[0] <= log["session"]] or bars      # the chart ends on the map's session
-        out[sym] = {"cur": log, "bars": bars, "summary": market.summarize(log), "stale": log["session"] != session,
-                    "warnings": log.get("warnings") or [], "changes": changes(previous(out_dir, sym, log["session"]), log),
-                    "expiry_week": playbook.expiry_week(log["features"]), "use": log.get("use")}
+        upto = [b for b in allbars if b[0] <= session]
+        last_close = upto[-1][4] if upto else None
+        bars = [b for b in allbars if b[0] <= log["session"]] or allbars      # the chart ends on the map's session
+        if not log.get("features") and not stale:
+            continue
+        try:
+            summ = market.summarize(log) if log.get("features") else None
+        except (KeyError, TypeError):
+            summ = None
+        out[sym] = {"cur": log, "bars": bars, "summary": summ, "stale": stale,
+                    "last_close": last_close, "expired": expired,
+                    "warnings": log.get("warnings") or [],
+                    "changes": changes(previous(out_dir, sym, log["session"]), log) if log.get("features") else [],
+                    "expiry_week": playbook.expiry_week(log["features"]) if log.get("features") else [], "use": log.get("use")}
     return out
 
 

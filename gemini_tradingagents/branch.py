@@ -207,6 +207,12 @@ def _short(t):
     return t.replace("daily close", "close")
 
 
+def _comma(t):
+    """'close above 7350' -> 'close above 7,350'."""
+    import re
+    return re.sub(r"\d{4,}(\.\d+)?", lambda m: f"{float(m.group(0)):,g}", t)
+
+
 def armed(out_dir, session):
     """{'calm': [...], 'chop': [...], 'stress': [...]}: the levels that matter in each branch, from the latest index
     maps' paths and the tickers' saved `revisit if` conditions. Nothing is ordered."""
@@ -223,20 +229,20 @@ def armed(out_dir, session):
         p = {s["name"]: s for s in sc}
         up, base, down = p.get("Up"), p.get("Base"), p.get("Down")
         if up and up["trigger"].startswith("daily close"):
-            out["calm"].append(f"{sym} {_short(up['trigger'])} → {up['target']:g}")
+            out["calm"].append(f"{sym} {_comma(_short(up['trigger']))} → {up['target']:,g}")
         if base:
             if regime == "short gamma":
                 lo_ = f.get("floor")
                 hi_ = next((k for k in sorted(paths.levels(f, log["cells"])[0]) if k > f["spot"]), f.get("ceiling"))
-                out["chop"].append(f"{sym} swings between {lo_:g} and {hi_:g} (short gamma)" if lo_ is not None and hi_ is not None
+                out["chop"].append(f"{sym} swings between {lo_:,g} and {hi_:,g} (short gamma)" if lo_ is not None and hi_ is not None
                                    else f"{sym} two-way swings (short gamma)")
             else:
-                out["chop"].append(f"{sym} drifts toward {base['target']:g}" + (
-                    f" into {f['king']['expiry']}" if base["target"] == f["king"]["strike"] and f["king"].get("expiry") else ""))
+                out["chop"].append(f"{sym} drifts toward {base['target']:,g}" + (
+                    f" into {paths._dl(f['king']['expiry'])}" if base["target"] == f["king"]["strike"] and f["king"].get("expiry") else ""))
         if down and down["trigger"].startswith("daily close"):
-            out["stress"].append(f"{sym} {_short(down['trigger']).split(' (')[0]} → {down['target']:g}")
+            out["stress"].append(f"{sym} {_comma(_short(down['trigger']).split(' (')[0])} → {down['target']:,.6g}")
             if f.get("floor") is not None:
-                lows.append(f"{sym} {f['floor']:g}")
+                lows.append(f"{sym} {f['floor']:,g}")
     wd = Path(out_dir) / "watch"
     for p in sorted(wd.glob("*.json")) if wd.is_dir() else []:
         try:

@@ -24,7 +24,7 @@ def test_scenarios_base_up_down():
     regime, sc = paths.scenarios(feats(), CELLS, "falling")
     by = {s["name"]: s for s in sc}
     assert regime == "long gamma"
-    assert by["Base"]["target"] == 101 and "into 2026-12-18" in by["Base"]["why"] and by["Base"]["days"] == 14
+    assert by["Base"]["target"] == 101 and "into Fri 18 Dec" in by["Base"]["why"] and by["Base"]["days"] == 14
     assert by["Up"]["trigger"] == "daily close above 101" or by["Up"]["trigger"] == "daily close above 104"
     assert by["Down"]["trigger"].startswith("daily close below 98") and by["Down"]["target"] == 96
     assert by["Down"]["days"] == 4                                          # (4 / 2)^2

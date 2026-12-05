@@ -65,6 +65,15 @@ def _md(e):
         return e or ""
 
 
+def _dl(e):
+    """'2026-12-18' -> 'Fri 18 Dec' (reader-facing dates)."""
+    try:
+        d = date.fromisoformat(str(e)[:10])
+        return f"{d:%a} {d.day} {d:%b}"
+    except (ValueError, TypeError):
+        return str(e)
+
+
 def levels(f, cells):
     """Significant GEX levels in the active zone: King + nodes >= the significance threshold + secondary levels."""
     g = _net(cells)
@@ -140,11 +149,13 @@ def scenarios(f, cells, vol_state=None):
         out.append({"name": "Base", "trigger": "nothing breaks (no close beyond the floor or ceiling)",
                     "target": king, "days": n,
                     "why": f"long gamma near spot: drift toward the King {king:g}" + (
-                        f" into {f['king']['expiry']}; the pull ends after that expiry" if f["king"].get("expiry") else "")
+                        f" into {_dl(f['king']['expiry'])}; the pull ends after that expiry" if f["king"].get("expiry") else "")
                     + ("" if calm else " (vol rising: pins weaken)")})
     elif regime == "short gamma":
+        up1 = next((k for k in sorted(lv) if k > spot + 0.1 * atr), ce_)
+        rng = (f" between {fl_:,g} and {up1:,g}" if fl_ is not None and up1 is not None and fl_ < spot else "")
         out.append({"name": "Base", "trigger": "nothing breaks", "target": spot, "days": hold,
-                    "why": "short gamma near spot: dealers amplify moves, expect two-way swings and no pin"})
+                    "why": f"short gamma near spot: dealers amplify moves, expect two-way swings{rng} and no pin"})
     else:
         pins = [p for p in f.get("pin_zones") or [] if abs(p["strike"] - spot) <= atr
                 and (fl_ is None or p["strike"] >= fl_) and (ce_ is None or p["strike"] <= ce_)]
@@ -155,7 +166,7 @@ def scenarios(f, cells, vol_state=None):
                 n = max(1, min(2 * hold, _weekdays_between(session, date.fromisoformat(pins[0]["expiry"]))))
             except ValueError:
                 pass
-        why = (f"pin zone {tgt:g} into {pins[0]['expiry']}; the pull ends after that expiry" if pins else
+        why = (f"pin zone {tgt:g} into {_dl(pins[0]['expiry'])}; the pull ends after that expiry" if pins else
                f"{regime} near spot; the King {king:g} lies outside the floor-ceiling band" if regime == "long gamma"
                else "no clear magnet near spot: range")
         out.append({"name": "Base", "trigger": "nothing breaks", "target": tgt, "days": n, "why": why})
@@ -268,7 +279,7 @@ def svg(sym, bars, f, cells, sc, regime):
         a(f'<line x1="{px:.1f}" y1="{T}" x2="{px:.1f}" y2="{H - B}" stroke="{"#b08900" if big else "#bbb"}" '
           f'stroke-dasharray="2,3" stroke-width="{1.5 if big else 0.8}"/>')
         if big:
-            a(f'<text x="{px - 2:.1f}" y="{T + 10 + 12 * nbig}" text-anchor="end" fill="#b08900">exp {ex[5:]}</text>')
+            a(f'<text x="{px + 3:.1f}" y="{T + 12 + 14 * nbig}" fill="#b08900">exp {_md(ex)}</text>')
             nbig += 1
     # levels
     king = f["king"]["strike"]
@@ -383,10 +394,10 @@ def body(sym, all_bars, f, cells, vol_state=None, levels_table=True):
     conf = confluence(f, cells, {n: s[-1] for n, s in emas_full.items()})
     esc = html.escape
     rows = "".join(f"<tr><td style='color:{pcol[s['name']]};font-weight:bold'>{s['name']}</td><td>{esc(s['trigger'])}</td>"
-                   f"<td>{s['target']:g} ({(s['target'] - spot) / f['atr']:+.1f} ATR)</td><td>~{s['days']}</td><td>{esc(s['why'])}</td></tr>"
+                   f"<td>{s['target']:,.6g} ({(s['target'] - spot) / f['atr']:+.1f} ATR)</td><td>~{s['days']}</td><td>{esc(s['why'])}</td></tr>"
                    for s in sc)
-    ema_line = " · ".join(f"EMA{n} {s[-1]:.2f}" for n, s in emas_full.items())
-    sub = (f"session {esc(str(f.get('session')))} · spot {spot:g} · ATR {f['atr']:.2f} · <b>{regime}</b> near spot · "
+    ema_line = " · ".join(f"EMA{n} {s[-1]:,.2f}" for n, s in emas_full.items())
+    sub = (f"session {esc(str(f.get('session')))} · spot {spot:,g} · ATR {f['atr']:,.2f} · <b>{regime}</b> near spot · "
            + (f"strikes read: +/-{f.get('window_pct'):g}% of spot · " if f.get("zone_clipped") else "") +
            f"vol {esc(str(vol_state))} · {ema_line}")
     mexp = main_expiry(cells)
