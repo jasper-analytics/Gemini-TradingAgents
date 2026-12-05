@@ -8,6 +8,7 @@
   gemini-tradingagents watch                  free daily check: which tickers deserve a full run today
   gemini-tradingagents options AAPL --side long --entry 352 --stop 347   prop-account options idea (observe, logged)
   gemini-tradingagents options-mark           re-price logged options ideas at the bid; close them on their exit
+  gemini-tradingagents mapscore               score the logged GEX maps' claims against later prices and chance
   gemini-tradingagents shadow-backfill        shadow trades for older NO-GO reports (no model calls)
   gemini-tradingagents doctor                   what is installed, which keys are set
   gemini-tradingagents models                   which model does which job
@@ -81,7 +82,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(prog="gemini-tradingagents", description="Three proven trading repos, four Gemini 4 models, one verdict.")
     ap.add_argument("--dry-run", action="store_true", help="show every command, call nothing (no key needed)")
     ap.add_argument("--out", default="reports")
-    cmds = {"audit", "daily", "doctor", "map", "models", "options", "options-mark", "overlay", "report", "score", "shadow-backfill", "template", "watch"}
+    cmds = {"audit", "daily", "doctor", "map", "mapscore", "models", "options", "options-mark", "overlay", "report", "score", "shadow-backfill", "template", "watch"}
     takes_value = {"--out", "--only", "--capital", "--report", "--gex", "--gex-note", "--gex-asof", "--earnings", "--years", "--time", "--side", "--entry", "--stop",
                    "--target", "--hold", "--room", "--open-premium", "--source"}
     first = next((a for i, a in enumerate(argv) if not a.startswith("-") and (i == 0 or argv[i - 1] not in takes_value)), None)
@@ -198,6 +199,9 @@ def main(argv=None):
     op.add_argument("--source", default="manual", help="where the idea came from, e.g. 'playbook B'")
     op.add_argument("--capital", type=float, help="cash account size in USD (default GD_CAPITAL)")
     op.add_argument("--dry", action="store_true", help="show the translation without logging it to options.csv")
+    ms = sub.add_parser("mapscore", help="score the logged GEX maps' claims against later prices and chance (free)")
+    ms.add_argument("--days", type=int, help="sessions after each map to check (default GD_MAPSCORE_DAYS, 5)")
+    ms.add_argument("--detail", action="store_true", help="list every finished claim")
     ov = sub.add_parser("overlay", help="test simple volatility/trend risk overlays on a core index holding (free)")
     ov.add_argument("symbols", nargs="+")
     ov.add_argument("--years", type=float, default=10)
@@ -206,6 +210,10 @@ def main(argv=None):
     if args.cmd == "options":
         from .optrade import options_cli
         print(options_cli(args))
+        return 0
+    if args.cmd == "mapscore":
+        from .mapscore import report as msreport
+        print(msreport(args.out, h=args.days, detail=args.detail))
         return 0
     if args.cmd == "overlay":
         from .overlay import report as ovreport
