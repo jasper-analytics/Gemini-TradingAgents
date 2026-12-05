@@ -105,3 +105,11 @@ def test_levels_sizing_across_the_desk(monkeypatch):
     s = desk.sizing({"entry": 100, "stop": 95, "target": 110}, {"atr14": 2, "last_close": 100}, 2000)
     assert s["risk_usd"] == 30 and s["quantity"] == 6
     assert rules.levels_sizing({"sizing": "levels"}) and not rules.levels_sizing({"sizing": "risk"})
+
+
+def test_cli_knows_the_scenario_command(tmp_path, monkeypatch, capsys):
+    from gemini_tradingagents import cli, scenario as sc
+    monkeypatch.setattr(sc, "evaluate_all", lambda out, asof, fn, capital=None: [])
+    assert cli.main(["--out", str(tmp_path), "scenario", "--init"]) == 0
+    out = capsys.readouterr().out
+    assert "Copied into" in out and (tmp_path / "scenarios" / EX.name).exists()
