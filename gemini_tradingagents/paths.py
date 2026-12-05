@@ -98,6 +98,9 @@ def scenarios(f, cells, vol_state=None):
     calm = vol_state in ("falling", "curl down", "mixed", None)
     lo_z, hi_z = f["zone"]
     edge = "edge of the mapped range" if f.get("zone_clipped") else "edge of the active zone"
+    # past a clipped zone the map was not read; past the active zone it was read but holds nothing significant
+    beyond = "positioning beyond it unknown" if f.get("zone_clipped") else "the map shows nothing significant there"
+    nolvl = "no mapped level" if f.get("zone_clipped") else "no significant level"
     fl_, ce_ = f.get("floor"), f.get("ceiling")
 
     def crosses(a, b):
@@ -165,7 +168,7 @@ def scenarios(f, cells, vol_state=None):
         out.append({"name": "Up", "trigger": f"daily close above {trig:g}", "target": tgt,
                     "days": _days(tgt - spot, atr, hold), "why": (note(trig, tgt) + (
                         "; +VEX above melts in calm vol" if ((f.get("vex") or {}).get("middle") or {}).get("above") == "+" and calm else "")
-                    ) if tail is not None else f"no mapped level beyond {trig:g}: toward the {edge} (positioning beyond it unknown)"})
+                    ) if tail is not None else f"{nolvl} beyond {trig:g}: toward the {edge} ({beyond})"})
     else:
         out.append({"name": "Up", "trigger": "no significant level overhead", "target": hi_z, "days": hold,
                     "why": f"open air to the {edge}"})
@@ -176,7 +179,7 @@ def scenarios(f, cells, vol_state=None):
         fades = ((f.get("shelf_life") or {}).get("floor") or {}).get("expiring") and trig == fl_
         out.append({"name": "Down", "trigger": f"daily close below {trig:g}" + (" (this floor fades after this week)" if fades else ""),
                     "target": tgt, "days": _days(tgt - spot, atr, hold),
-                    "why": note(tgt, trig) if tail is not None else f"no mapped level below {trig:g}: toward the {edge} (positioning beyond it unknown)"})
+                    "why": note(tgt, trig) if tail is not None else f"{nolvl} below {trig:g}: toward the {edge} ({beyond})"})
     else:
         out.append({"name": "Down", "trigger": "no significant level below", "target": lo_z, "days": hold,
                     "why": f"no floor in the {'mapped range' if f.get('zone_clipped') else 'active zone'}"})

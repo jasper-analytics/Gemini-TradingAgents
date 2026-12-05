@@ -146,3 +146,20 @@ def test_signal_condition_needs_a_fresh_signal():
     lines, trig = watch.check(_state(), bars, run=run, today=date(2026, 12, 2))
     assert "revisit if strategy 1 turns on: YES" in "\n".join(lines)
     assert any("strategy 1 turned on 2 bar(s) ago" in t for t in trig)
+
+
+def test_index_levels_between_map_days(tmp_path):
+    # SPX Dec 4 map: short gamma, King 7400 (-GEX), floor 7150, ceiling 7500; a later close below the floor
+    d = tmp_path / "maps" / "SPX"
+    d.mkdir(parents=True)
+    f = {"spot": 7297.07, "atr": 95.0, "king": {"strike": 7400.0, "sign": "-", "distance_atr": 1.1},
+         "floor": 7150.0, "ceiling": 7500.0, "alignment": {"near": {"gex_k": -900.0, "label": "x"}},
+         "shelf_life": {"floor": None}, "pin_zones": [{"strike": 7500.0, "expiry": "2026-12-18"}]}
+    (d / "2026-12-04.json").write_text(json.dumps({"symbol": "SPX", "session": "2026-12-04", "features": f}), encoding="utf-8")
+    bars = [["2026-12-04", 0, 0, 0, 7297.07, 0], ["2026-12-07", 0, 0, 0, 7120.5, 0]]
+    lines = watch.index_section(tmp_path, lambda s: bars, today="2026-12-08")
+    txt = "\n".join(lines)
+    assert "SPX: close 7,120.50 on 2026-12-07 · short gamma on the 2026-12-04 map" in txt
+    assert "closed BELOW the floor 7150" in txt and "QQQ: no index map" in txt
+    up = [["2026-12-07", 0, 0, 0, 7420.0, 0]]
+    assert "crossed the King 7400 since the map (now above it)" in "\n".join(watch.index_section(tmp_path, lambda s: up, today="2026-12-08"))

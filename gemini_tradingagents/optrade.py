@@ -638,5 +638,5 @@ def options_cli(args):
               capital=getattr(args, "capital", None),
               session=(log_ or {}).get("session"), dry=getattr(args, "dry", False))
     head = f"Map: {sym} {(log_ or {}).get('session', 'none logged in the last 7 days')} · earnings: {earn or 'none found / n/a'}"
-    tail = "Dry run: not logged." if res.get("dry") else f"Logged: {Path(args.out) / 'options.csv'}"
-    return head + "\n" + text(res) + "\n" + tail
+    tail = "" if res.get("dry") else f"\nLogged: {Path(args.out) / 'options.csv'}"      # text() already says "dry run"
+    return head + "\n" + text(res) + tail

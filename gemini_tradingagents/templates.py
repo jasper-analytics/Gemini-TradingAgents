@@ -160,7 +160,16 @@ def _stats(trades, equity, bars):
             "profit_factor": gw / gl if gl else (float("inf") if gw else None),
             "total_return": equity[-1] - 1, "cagr": equity[-1] ** (1 / years) - 1 if equity[-1] > 0 else -1.0,
             "sharpe": mu / sd * math.sqrt(252) if sd else 0.0, "max_drawdown": mdd,
-            "bh_cagr": (closes[-1] / closes[0]) ** (1 / years) - 1, "bh_sharpe": bmu / bsd * math.sqrt(252) if bsd else 0.0}
+            "bh_cagr": (closes[-1] / closes[0]) ** (1 / years) - 1, "bh_sharpe": bmu / bsd * math.sqrt(252) if bsd else 0.0,
+            "bh_max_drawdown": _max_dd(closes)}
+
+
+def _max_dd(xs):
+    peak, mdd = (xs[0] if xs else 0), 0.0
+    for x in xs:
+        peak = max(peak, x)
+        mdd = min(mdd, x / peak - 1 if peak else 0.0)
+    return mdd
 
 
 def live_signals(symbols, bars_fn, vix_by_date, now_utc):

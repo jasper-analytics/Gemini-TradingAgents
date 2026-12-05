@@ -173,6 +173,7 @@ def main(argv=None):
     t = sub.add_parser("template", help="backtest a playbook template on free daily data (no model calls); now: pit reversal")
     t.add_argument("symbols", nargs="+")
     t.add_argument("--years", type=float, default=10)
+    t.add_argument("--reclaim", action="store_true", help="strategy R: the SMA20 reclaim rules from the Dec 5 AAPL run, on these tickers (free)")
     t.add_argument("--cash", action="store_true", help="replay the trades in dollars through one cash account (GD_CAPITAL, risk and caps from .env)")
     t.add_argument("--options", action="store_true", help="re-play the trades as the bought calls the options translator would pick (model-priced)")
     mp = sub.add_parser("map", help="read today's GEX/VEX screenshots only (no desk run), log the map and compare it with the last one")
@@ -230,6 +231,10 @@ def main(argv=None):
         print(run_map(llm, args.symbol, args.gex, args.gex_asof, args.out))
         return 0
     if args.cmd == "template":
+        if args.reclaim:
+            from .reclaim import report as rreport
+            print(rreport([s.upper() for s in args.symbols], years=args.years))
+            return 0
         if args.cash:
             from .cashsim import report as creport
             print(creport([s.upper() for s in args.symbols], years=args.years))

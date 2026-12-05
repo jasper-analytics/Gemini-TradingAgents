@@ -298,9 +298,46 @@ def template_section(out_dir, bars_fn, vix_fn=None):
             + "; ".join(f"{s['symbol']} {s['stop']:g}" for s in sigs) + ", 2R target, 20 sessions)"]
 
 
+def index_section(out_dir, bars_fn, today=None):
+    """Free daily check of the index maps (GD_MARKET_SYMBOLS, default SPX,QQQ) between map days: where the last close
+    sits against the latest logged map's floor, King and ceiling, and whether it has crossed one since the map."""
+    from . import market
+    today = today or datetime.now(timezone.utc).date().isoformat()
+    lines = []
+    for sym in market._syms():
+        log = market.latest(out_dir, sym, today)
+        x = market.summarize(log) if log else None
+        if not x:
+            lines.append(f"  {sym}: no index map in the last {float(os.environ.get('GD_MARKET_MAX_DAYS') or 7):g} days")
+            continue
+        try:
+            bars = finished_bars(sym, [list(b) for b in bars_fn(sym)])[0]
+        except Exception as e:
+            lines.append(f"  {sym}: prices not loaded ({str(e)[:100]})")
+            continue
+        if not bars:
+            continue
+        c, day = bars[-1][4], bars[-1][0]
+        atr = (log.get("features") or {}).get("atr") or 1
+        d = lambda k: f"{(k - c) / atr:+.1f} ATR"
+        parts = [f"floor {x['floor']:g} ({d(x['floor'])}{', fades this week' if x['floor_fades'] else ''})" if x["floor"] else "no floor",
+                 f"King {x['king']:g} ({d(x['king'])}, {x['king_sign']}GEX)",
+                 f"ceiling {x['ceiling']:g} ({d(x['ceiling'])})" if x["ceiling"] else "no ceiling"]
+        lines.append(f"  {sym}: close {c:,.2f} on {day} · {x['regime']} on the {x['session']} map · " + " · ".join(parts))
+        alerts = []
+        if x["floor"] and c < x["floor"]:
+            alerts.append(f"closed BELOW the floor {x['floor']:g}: the map's support is gone (take fresh maps)")
+        if x["ceiling"] and c > x["ceiling"]:
+            alerts.append(f"closed ABOVE the ceiling {x['ceiling']:g}: the map's cap is cleared (take fresh maps)")
+        if (x["spot"] - x["king"]) * (c - x["king"]) < 0:
+            alerts.append(f"crossed the King {x['king']:g} since the map (now {'above' if c > x['king'] else 'below'} it)")
+        lines += [f"    ! {a}" for a in alerts]
+    return (["Index levels (latest index maps; free):"] + lines + [""]) if lines else []
+
+
 def watch(out_dir="reports", symbols=None, bars_fn=None, vix_fn=None):
     d = state_dir(out_dir)
-    tmpl = template_section(out_dir, bars_fn or data.daily_bars, vix_fn)
+    tmpl = index_section(out_dir, bars_fn or data.daily_bars) + template_section(out_dir, bars_fn or data.daily_bars, vix_fn)
     files = sorted(d.glob("*.json")) if d.is_dir() else []
     if symbols:
         files = [f for f in files if f.stem in {s.upper() for s in symbols}]
